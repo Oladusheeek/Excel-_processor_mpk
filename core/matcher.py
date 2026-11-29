@@ -47,7 +47,7 @@ class MatchCandidate:
 
 @dataclass
 class MatchResult:
-    """Итог проверки одной позиции заявки по прайсу, складу и (опционально) плану производства."""
+    """Итог проверки одной позиции заявки по прайсу, складу, Агросети и (опционально) плану производства."""
 
     order_item: OrderItem
     status: RowStatus
@@ -63,11 +63,18 @@ class MatchResult:
     stock_sheet: str | None = None
     stock_match_kind: str | None = None
 
+    agroset_found: bool = False
+    agroset_price: float | int | None = None
+    agroset_row: int | None = None
+    agroset_sheet: str | None = None
+    agroset_match_kind: str | None = None
+
     prod_plan_qty: float | int | None = None
     prod_plan_row: int | None = None
 
     price_candidates: list[MatchCandidate] = field(default_factory=list)
     stock_candidates: list[MatchCandidate] = field(default_factory=list)
+    agroset_candidates: list[MatchCandidate] = field(default_factory=list)
     flags: list[str] = field(default_factory=list)
 
 
@@ -403,6 +410,79 @@ def _select_price_match(
     return candidates, primary.price, price_row, price_sheet, match_kind, messages, flags
 
 
+def _select_agroset_match(
+    order_item: OrderItem,
+    agroset_items: list[ReferenceItem] | None,
+) -> tuple[
+    list[MatchCandidate],
+    bool,
+    float | int | None,
+    int | None,
+    str | None,
+    str | None,
+    list[str],
+    list[str],
+]:
+    """Ищет позицию в прайс-листе «Агросеть» (присутствие и цена) без смешивания с основным прайсом."""
+    if not agroset_items:
+        return [], False, None, None, None, None, [], []
+
+    messages: list[str] = []
+    flags: list[str] = []
+
+    exact = _find_exact_matches(order_item, agroset_items)
+    if exact:
+        candidates = exact
+        match_kind = "exact"
+    else:
+        base_hits = _find_base_suffix_matches(order_item, agroset_items)
+        if not base_hits:
+            return [], False, None, None, None, None, messages, flags
+        candidates = base_hits
+        match_kind = "base_suffix"
+
+    primary = candidates[0].item
+    ag_row = primary.source_row
+    ag_sheet = primary.sheet_name
+
+    if match_kind == "base_suffix":
+        flags.append("agroset_suffix_mismatch")
+        messages.append(
+            f"Агросеть: найден код с другим суффиксом {candidates[0].matched_code or (primary.raw_code or '')} (стр. {ag_row})."
+        )
+
+    for cand in candidates:
+        conflicts = find_conflicting_directions(order_item.direction_flags, cand.item.direction_flags)
+        for ord_d, ref_d in conflicts:
+            flags.append("agroset_direction_conflict")
+            messages.append(
+                f"Агросеть: конфликт характеристик (заявка: {ord_d}, прайс: {ref_d}, стр. {cand.item.source_row})."
+            )
+
+    for cand in candidates:
+        if _has_exclusion(cand.item):
+            ex_key = cand.item.exclusion_flags[0]
+            flags.append(f"agroset_exclusion_{ex_key}")
+            messages.append(
+                f"Агросеть: {_EXCLUSION_TITLES.get(ex_key, ex_key)} (стр. {cand.item.source_row})."
+            )
+
+    if len(candidates) > 1:
+        rows_str = _format_rows(c.item for c in candidates)
+        prices = {c.item.price for c in candidates if c.item.price is not None}
+        if len(prices) > 1:
+            flags.append("agroset_dup_diff_price")
+            messages.append(f"Агросеть: несколько записей с разными ценами (стр. {rows_str}).")
+
+    ag_price = primary.price
+    if ag_price is not None and ag_price != 0:
+        messages.append(f"Агросеть: в наличии, цена {ag_price} (стр. {ag_row}).")
+    else:
+        messages.append(f"Агросеть: позиция найдена (стр. {ag_row}), цена не указана или равна 0.")
+
+    return candidates, True, ag_price, ag_row, ag_sheet, match_kind, messages, flags
+
+
 def _select_stock_match(
     order_item: OrderItem,
     stock_items: list[ReferenceItem],
@@ -556,6 +636,7 @@ def match_order_item(
     *,
     price_items: list[ReferenceItem],
     stock_items: list[ReferenceItem],
+    agroset_items: list[ReferenceItem] | None = None,
     prod_plan_items: list[ReferenceItem] | None = None,
     settings: MatcherSettings = DEFAULT_SETTINGS,
 ) -> MatchResult:
@@ -572,11 +653,16 @@ def match_order_item(
     s_cands, stock_qty, s_row, s_sheet, s_kind, s_msgs, s_flags = _select_stock_match(
         order_item, stock_items, settings
     )
+    ag_cands, ag_found, ag_price, ag_row, ag_sheet, ag_kind, ag_msgs, ag_flags = (
+        _select_agroset_match(order_item, agroset_items)
+    )
 
     messages.extend(p_msgs)
     messages.extend(s_msgs)
+    messages.extend(ag_msgs)
     flags.extend(p_flags)
     flags.extend(s_flags)
+    flags.extend(ag_flags)
 
     plan_qty: float | int | None = None
     plan_row: int | None = None
@@ -617,10 +703,16 @@ def match_order_item(
         stock_row=s_row,
         stock_sheet=s_sheet,
         stock_match_kind=s_kind,
+        agroset_found=ag_found,
+        agroset_price=ag_price,
+        agroset_row=ag_row,
+        agroset_sheet=ag_sheet,
+        agroset_match_kind=ag_kind,
         prod_plan_qty=plan_qty,
         prod_plan_row=plan_row,
         price_candidates=p_cands,
         stock_candidates=s_cands,
+        agroset_candidates=ag_cands,
         flags=list(dict.fromkeys(flags)),
     )
 
@@ -630,6 +722,7 @@ def match_order(
     *,
     price_items: list[ReferenceItem],
     stock_items: list[ReferenceItem],
+    agroset_items: list[ReferenceItem] | None = None,
     prod_plan_items: list[ReferenceItem] | None = None,
     settings: MatcherSettings = DEFAULT_SETTINGS,
 ) -> list[MatchResult]:
@@ -638,6 +731,7 @@ def match_order(
             item,
             price_items=price_items,
             stock_items=stock_items,
+            agroset_items=agroset_items,
             prod_plan_items=prod_plan_items,
             settings=settings,
         )

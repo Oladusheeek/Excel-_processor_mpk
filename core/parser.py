@@ -176,7 +176,8 @@ def extract_codes_from_string(
             norm = normalize_code_token(raw_match)
             if not norm or norm in seen_norm:
                 continue
-            if re.fullmatch(r"\d+", norm) and not allow_pure_digits:
+            has_separators = bool(re.search(r"[.\-/]", raw_match))
+            if re.fullmatch(r"\d+", norm) and not allow_pure_digits and not has_separators:
                 continue
             if not re.search(r"\d", norm):
                 continue

@@ -48,11 +48,20 @@ class OrderLoadResult:
     skipped_rows: list[tuple[str, int, str]]  # (sheet_name, row_num, reason)
 
 
-_NAME_HEADER_RE = re.compile(r"^(наименование|номенклатура|товар|позиция|деталь|материал)\b", re.IGNORECASE)
-_CODE_HEADER_RE = re.compile(r"^(каталожн\w*\s*номер|артикул|код|шифр|чертеж)\b", re.IGNORECASE)
-_QTY_HEADER_RE = re.compile(r"^(кол-?во|количество|потребност\w*|заявк\w*|к\s*закупк\w*)\b", re.IGNORECASE)
+_NAME_HEADER_RE = re.compile(
+    r"^(наименование|номенклатура|товар|позиция|деталь|материал)\b", re.IGNORECASE
+)
+_CODE_HEADER_RE = re.compile(
+    r"^(каталожн\w*\s*номер|артикул|код|шифр|чертеж)\b", re.IGNORECASE
+)
+_QTY_HEADER_RE = re.compile(
+    r"^(кол-?во|количество|потребност\w*|заявк\w*|к\s*закупк\w*)\b", re.IGNORECASE
+)
 _UNIT_HEADER_RE = re.compile(r"^(ед\.?\s*изм\.?|единица)\b", re.IGNORECASE)
-_NOTE_HEADER_RE = re.compile(r"^(примеч\w*|комментар\w*|ограничен\w*|назначен\w*|доп\.?\s*инф\w*)\b", re.IGNORECASE)
+_NOTE_HEADER_RE = re.compile(
+    r"^(примеч\w*|комментар\w*|ограничен\w*|назначен\w*|доп\.?\s*инф\w*)\b", re.IGNORECASE
+)
+_SECTION_PREFIX_RE = re.compile(r"^(раздел|группа|узел|подраздел|категория)\b", re.IGNORECASE)
 
 
 def _detect_order_columns(
@@ -96,7 +105,6 @@ def _detect_order_columns(
 
     # Фолбэк, если явная шапка не распознана: ищем первый текстовый столбец и числовой столбец количества
     max_cols = max((len(vals) for _, vals in rows), default=0)
-    name_idx = 0
     best_text_col = 0
     best_text_count = -1
     for c in range(min(max_cols, 5)):
@@ -131,23 +139,34 @@ def _is_order_non_item(
     code: str | None,
     qty: float | int | None,
     has_other_text: bool,
+    has_codes: bool = False,
 ) -> str | None:
+    """
+    Определяет, является ли строка пустой, итоговой, повторяющейся шапкой
+    или заголовком раздела. Строки с извлечёнными кодами не считаются заголовком раздела.
+    """
     if not name and not code and qty is None and not has_other_text:
         return "empty_row"
+
     if name:
         low = name.lower().strip()
         if low.startswith(("итого", "всего", "итого по заявке", "итого:")):
             return "total_row"
         if low in {"наименование", "номенклатура", "товар", "позиция"}:
             return "repeated_header"
-        if not code and qty is None and len(name) <= 90 and not re.search(r"\d{2,}[.\-]\d{2,}", name):
-            return "section_header"
+
+        # Заголовок раздела не имеет артикула, извлечённых кодов и количества,
+        # и либо явно начинается со слова раздела, либо написан капсом без цифр
+        if not code and not has_codes and qty is None and len(name) <= 80:
+            if _SECTION_PREFIX_RE.search(low) or (name.isupper() and not re.search(r"\d", name)):
+                return "section_header"
+
     return None
 
 
 def load_order(file_path: str | Path) -> OrderLoadResult:
     """
-    Загружает файл заявки (например, ГСМ 2027 заявка.xlsx / РСМ 2027 заявка.xlsx),
+    Загружает файл заявки (например, ГСМ 2027 заявка.xlsx / РСМ 2027 заявка.xlsx / эталон.xlsx),
     сохраняя исходные строки, очищенные количества, коды и пометки ограничений.
     """
     sheets_data = load_workbook_sheets(file_path)
@@ -180,12 +199,26 @@ def load_order(file_path: str | Path) -> OrderLoadResult:
             raw_text = vals[name_idx] if name_idx < len(vals) else None
             raw_code = vals[code_idx] if code_idx is not None and code_idx < len(vals) else None
             raw_qty = vals[qty_idx] if qty_idx is not None and qty_idx < len(vals) else None
-            raw_unit = clean_optional_str(vals[unit_idx]) if unit_idx is not None and unit_idx < len(vals) else None
-            raw_note = clean_optional_str(vals[note_idx]) if note_idx is not None and note_idx < len(vals) else None
+            raw_unit = (
+                clean_optional_str(vals[unit_idx])
+                if unit_idx is not None and unit_idx < len(vals)
+                else None
+            )
+            raw_note = (
+                clean_optional_str(vals[note_idx])
+                if note_idx is not None and note_idx < len(vals)
+                else None
+            )
 
             clean_name = clean_optional_str(raw_text)
             clean_code = clean_optional_str(raw_code)
             clean_q = clean_number(raw_qty)
+
+            if clean_name and clean_name.lower().strip().startswith(
+                ("итого", "всего", "итого по заявке", "итого:")
+            ):
+                skipped_rows.append((sheet_name, row_num, "total_row"))
+                continue
 
             # Собираем дополнительный текст из прочих колонок, если примечание не в отдельном столбце
             extra_parts: list[str] = []
@@ -200,11 +233,20 @@ def load_order(file_path: str | Path) -> OrderLoadResult:
                 p for p in [clean_name, raw_note, *extra_parts] if p
             )
 
+            parsed = parse_row(
+                row_index=seq_idx,
+                source_row=row_num,
+                raw_text=combined_text_for_flags or clean_name,
+                raw_code=raw_code,
+                raw_price=None,
+            )
+
             skip_reason = _is_order_non_item(
                 clean_name,
                 clean_code,
                 clean_q,
                 has_other_text=bool(raw_note or extra_parts),
+                has_codes=bool(parsed.codes),
             )
             if skip_reason == "section_header" and clean_name:
                 current_section = clean_name
@@ -213,14 +255,6 @@ def load_order(file_path: str | Path) -> OrderLoadResult:
             if skip_reason is not None:
                 skipped_rows.append((sheet_name, row_num, skip_reason))
                 continue
-
-            parsed = parse_row(
-                row_index=seq_idx,
-                source_row=row_num,
-                raw_text=combined_text_for_flags or clean_name,
-                raw_code=raw_code,
-                raw_price=None,
-            )
 
             padded_cells = list(vals) + [None] * max(0, max_len - len(vals))
 
