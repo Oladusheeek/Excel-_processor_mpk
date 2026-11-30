@@ -9,41 +9,55 @@ if str(ROOT_DIR) not in sys.path:
 
 import pandas as pd
 
-from core.matcher import match_order
-from loaders.agroset_price_loader import load_agroset_price
+from core.matcher import MAX_PARTNERS, match_order
+from loaders.partner_price_loader import load_partner_price
+from loaders.base import ReferenceItem
 from loaders.order_loader import load_order
 from loaders.price_loader import load_price_list
 from loaders.stock_loader import load_stock
 
 
+def _load_optional_partner(path_val: str | None, slot: int) -> list[ReferenceItem] | None:
+    if not path_val or not str(path_val).strip():
+        return None
+    res = load_partner_price(path_val, partner_slot=slot)
+    return res.items
+
+
 def run_matcher_check(
-    order_path: str = "ГСМ 2027 заявка.xlsx",
+    order_path: str = "эталон.xlsx",
     price_path: str = "price.xlsx",
     stock_path: str = "СКЛАД МПК 01.11.26.xlsx",
-    agroset_path: str = "агросеть.xls",
+    partner_1_path: str | None = None,
+    partner_2_path: str | None = None,
+    partner_3_path: str | None = None,
     target_date: str | None = None,
-    out_path: str = "matched_with_agroset.xlsx",
+    out_path: str = "matched_preview.xlsx",
 ) -> None:
     order_res = load_order(order_path)
     price_res = load_price_list(price_path)
     stock_res = load_stock(stock_path, target_date=target_date, include_tooling=False)
 
-    agroset_items = None
-    if agroset_path and str(agroset_path).strip():
-        agroset_res = load_agroset_price(agroset_path)
-        agroset_items = agroset_res.items
+    partner_paths = [partner_1_path, partner_2_path, partner_3_path][:MAX_PARTNERS]
+    partner_prices: dict[str, list[ReferenceItem]] = {}
+    for idx, p_path in enumerate(partner_paths, start=1):
+        loaded_items = _load_optional_partner(p_path, idx)
+        if loaded_items is not None:
+            partner_prices[f"partner_{idx}"] = loaded_items
 
     results = match_order(
         order_res.items,
         price_items=price_res.items,
         stock_items=stock_res.items,
-        agroset_items=agroset_items,
+        partner_prices=partner_prices or None,
     )
+
+    partner_keys = [f"partner_{i}" for i in range(1, MAX_PARTNERS + 1)]
 
     rows_out = []
     for r in results:
         oi = r.order_item
-        rows_out.append({
+        row_dict: dict[str, object] = {
             "order_row": oi.source_row,
             "raw_code": oi.raw_code or "—",
             "raw_text": oi.raw_text or "—",
@@ -53,12 +67,17 @@ def run_matcher_check(
             "stock_qty": r.stock_qty,
             "price_row": r.price_row,
             "stock_row": r.stock_row,
-            "agroset_found": r.agroset_found,
-            "agroset_price": r.agroset_price,
-            "agroset_row": r.agroset_row,
-            "status": r.status.value,
-            "comment": r.comment,
-        })
+        }
+
+        for p_key in partner_keys:
+            pm = r.partner_matches.get(p_key)
+            row_dict[f"{p_key}_found"] = pm.found if pm else False
+            row_dict[f"{p_key}_price"] = pm.price if pm else None
+            row_dict[f"{p_key}_row"] = pm.row if pm else None
+
+        row_dict["status"] = r.status.value
+        row_dict["comment"] = r.comment
+        rows_out.append(row_dict)
 
     df_out = pd.DataFrame(rows_out)
     df_out.to_excel(out_path, index=False)
@@ -68,12 +87,16 @@ def run_matcher_check(
         print("Статусы:", df_out["status"].value_counts().to_dict())
         print("С ценой из прайса:", int(df_out["price"].notna().sum()))
         print("С остатком со склада:", int(df_out["stock_qty"].notna().sum()))
-        if agroset_items is not None:
-            print("Найдено в прайсе партнёра (Агросеть):", int(df_out["agroset_found"].sum()))
-            print("С ценой из прайса партнёра:", int(df_out["agroset_price"].notna().sum()))
+        for p_key in partner_keys:
+            if p_key in partner_prices:
+                print(f"Найдено ({p_key}):", int(df_out[f"{p_key}_found"].sum()))
+                print(f"С ценой ({p_key}):", int(df_out[f"{p_key}_price"].notna().sum()))
     print(f"Результат сохранён в: {out_path}")
 
 
 if __name__ == "__main__":
     run_matcher_check(
+        partner_1_path="агросеть.xls",
+        partner_2_path="прайс ростов.xls",
+        partner_3_path="",
     )

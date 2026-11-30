@@ -34,6 +34,7 @@ _EXCLUSION_TITLES: dict[str, str] = {
 }
 
 _SUFFIX_TAIL_RE = re.compile(r"(?:-\d{1,3}|[А-ЯA-Z]{1,2})$")
+MAX_PARTNERS = 3
 
 
 @dataclass
@@ -46,8 +47,27 @@ class MatchCandidate:
 
 
 @dataclass
+class PartnerMatchResult:
+    """Результат проверки позиции по одному прайсу партнёра (задел под будущие комментарии и слоты)."""
+
+    partner_key: str
+    partner_slot: int | None = None
+    partner_name: str | None = None
+    found: bool = False
+    price: float | int | None = None
+    row: int | None = None
+    sheet: str | None = None
+    match_kind: str | None = None
+    candidates: list[MatchCandidate] = field(default_factory=list)
+    flags: list[str] = field(default_factory=list)
+    # Задел под будущую генерацию комментариев (на текущем этапе в MatchResult.comment не добавляется)
+    comment_hints: list[str] = field(default_factory=list)
+    comment: str = ""
+
+
+@dataclass
 class MatchResult:
-    """Итог проверки одной позиции заявки по прайсу, складу, Агросети и (опционально) плану производства."""
+    """Итог проверки одной позиции заявки по прайсу, складу, партнёрам (до 3) и (опционально) плану производства."""
 
     order_item: OrderItem
     status: RowStatus
@@ -63,18 +83,13 @@ class MatchResult:
     stock_sheet: str | None = None
     stock_match_kind: str | None = None
 
-    agroset_found: bool = False
-    agroset_price: float | int | None = None
-    agroset_row: int | None = None
-    agroset_sheet: str | None = None
-    agroset_match_kind: str | None = None
+    partner_matches: dict[str, PartnerMatchResult] = field(default_factory=dict)
 
     prod_plan_qty: float | int | None = None
     prod_plan_row: int | None = None
 
     price_candidates: list[MatchCandidate] = field(default_factory=list)
     stock_candidates: list[MatchCandidate] = field(default_factory=list)
-    agroset_candidates: list[MatchCandidate] = field(default_factory=list)
     flags: list[str] = field(default_factory=list)
 
 
@@ -410,77 +425,102 @@ def _select_price_match(
     return candidates, primary.price, price_row, price_sheet, match_kind, messages, flags
 
 
-def _select_agroset_match(
+def _select_partner_match(
     order_item: OrderItem,
-    agroset_items: list[ReferenceItem] | None,
-) -> tuple[
-    list[MatchCandidate],
-    bool,
-    float | int | None,
-    int | None,
-    str | None,
-    str | None,
-    list[str],
-    list[str],
-]:
-    """Ищет позицию в прайс-листе «Агросеть» (присутствие и цена) без смешивания с основным прайсом."""
-    if not agroset_items:
-        return [], False, None, None, None, None, [], []
+    partner_items: list[ReferenceItem] | None,
+    *,
+    partner_key: str,
+    partner_slot: int | None = None,
+    partner_name: str | None = None,
+) -> PartnerMatchResult:
+    """
+    Ищет позицию в типовом прайсе партнёра (присутствие и цена).
+    Комментарии по партнёрам собираются в comment_hints/comment как задел для будущего этапа
+    и пока не добавляются в итоговый комментарий MatchResult.
+    """
+    if not partner_items:
+        return PartnerMatchResult(
+            partner_key=partner_key,
+            partner_slot=partner_slot,
+            partner_name=partner_name,
+            found=False,
+        )
 
-    messages: list[str] = []
+    hints: list[str] = []
     flags: list[str] = []
 
-    exact = _find_exact_matches(order_item, agroset_items)
+    exact = _find_exact_matches(order_item, partner_items)
     if exact:
         candidates = exact
         match_kind = "exact"
     else:
-        base_hits = _find_base_suffix_matches(order_item, agroset_items)
+        base_hits = _find_base_suffix_matches(order_item, partner_items)
         if not base_hits:
-            return [], False, None, None, None, None, messages, flags
+            return PartnerMatchResult(
+                partner_key=partner_key,
+                partner_slot=partner_slot,
+                partner_name=partner_name,
+                found=False,
+            )
         candidates = base_hits
         match_kind = "base_suffix"
 
     primary = candidates[0].item
-    ag_row = primary.source_row
-    ag_sheet = primary.sheet_name
+    p_row = primary.source_row
+    p_sheet = primary.sheet_name
+    label = partner_name or partner_key
 
     if match_kind == "base_suffix":
-        flags.append("agroset_suffix_mismatch")
-        messages.append(
-            f"Агросеть: найден код с другим суффиксом {candidates[0].matched_code or (primary.raw_code or '')} (стр. {ag_row})."
+        flags.append(f"{partner_key}_suffix_mismatch")
+        hints.append(
+            f"{label}: найден код с другим суффиксом {candidates[0].matched_code or (primary.raw_code or '')} (стр. {p_row})."
         )
 
     for cand in candidates:
         conflicts = find_conflicting_directions(order_item.direction_flags, cand.item.direction_flags)
         for ord_d, ref_d in conflicts:
-            flags.append("agroset_direction_conflict")
-            messages.append(
-                f"Агросеть: конфликт характеристик (заявка: {ord_d}, прайс: {ref_d}, стр. {cand.item.source_row})."
+            flags.append(f"{partner_key}_direction_conflict")
+            hints.append(
+                f"{label}: конфликт характеристик (заявка: {ord_d}, прайс: {ref_d}, стр. {cand.item.source_row})."
             )
 
     for cand in candidates:
         if _has_exclusion(cand.item):
             ex_key = cand.item.exclusion_flags[0]
-            flags.append(f"agroset_exclusion_{ex_key}")
-            messages.append(
-                f"Агросеть: {_EXCLUSION_TITLES.get(ex_key, ex_key)} (стр. {cand.item.source_row})."
+            flags.append(f"{partner_key}_exclusion_{ex_key}")
+            hints.append(
+                f"{label}: {_EXCLUSION_TITLES.get(ex_key, ex_key)} (стр. {cand.item.source_row})."
             )
 
     if len(candidates) > 1:
         rows_str = _format_rows(c.item for c in candidates)
         prices = {c.item.price for c in candidates if c.item.price is not None}
         if len(prices) > 1:
-            flags.append("agroset_dup_diff_price")
-            messages.append(f"Агросеть: несколько записей с разными ценами (стр. {rows_str}).")
+            flags.append(f"{partner_key}_dup_diff_price")
+            hints.append(f"{label}: несколько записей с разными ценами (стр. {rows_str}).")
 
-    ag_price = primary.price
-    if ag_price is not None and ag_price != 0:
-        messages.append(f"Агросеть: в наличии, цена {ag_price} (стр. {ag_row}).")
+    p_price = primary.price
+    if p_price is not None and p_price != 0:
+        hints.append(f"{label}: в наличии, цена {p_price} (стр. {p_row}).")
     else:
-        messages.append(f"Агросеть: позиция найдена (стр. {ag_row}), цена не указана или равна 0.")
+        hints.append(f"{label}: позиция найдена (стр. {p_row}), цена не указана или равна 0.")
 
-    return candidates, True, ag_price, ag_row, ag_sheet, match_kind, messages, flags
+    unique_hints = list(dict.fromkeys(h.strip() for h in hints if h and h.strip()))
+
+    return PartnerMatchResult(
+        partner_key=partner_key,
+        partner_slot=partner_slot,
+        partner_name=partner_name,
+        found=True,
+        price=p_price,
+        row=p_row,
+        sheet=p_sheet,
+        match_kind=match_kind,
+        candidates=candidates,
+        flags=list(dict.fromkeys(flags)),
+        comment_hints=unique_hints,
+        comment=" ".join(unique_hints),
+    )
 
 
 def _select_stock_match(
@@ -636,7 +676,7 @@ def match_order_item(
     *,
     price_items: list[ReferenceItem],
     stock_items: list[ReferenceItem],
-    agroset_items: list[ReferenceItem] | None = None,
+    partner_prices: dict[str, list[ReferenceItem]] | None = None,
     prod_plan_items: list[ReferenceItem] | None = None,
     settings: MatcherSettings = DEFAULT_SETTINGS,
 ) -> MatchResult:
@@ -653,16 +693,23 @@ def match_order_item(
     s_cands, stock_qty, s_row, s_sheet, s_kind, s_msgs, s_flags = _select_stock_match(
         order_item, stock_items, settings
     )
-    ag_cands, ag_found, ag_price, ag_row, ag_sheet, ag_kind, ag_msgs, ag_flags = (
-        _select_agroset_match(order_item, agroset_items)
-    )
 
     messages.extend(p_msgs)
     messages.extend(s_msgs)
-    messages.extend(ag_msgs)
     flags.extend(p_flags)
     flags.extend(s_flags)
-    flags.extend(ag_flags)
+
+    partner_matches: dict[str, PartnerMatchResult] = {}
+    if partner_prices:
+        for idx, (p_key, p_items) in enumerate(list(partner_prices.items())[:MAX_PARTNERS], start=1):
+            pm = _select_partner_match(
+                order_item,
+                p_items,
+                partner_key=p_key,
+                partner_slot=idx,
+                partner_name=None,  # Идентификация по порядку/слоту загрузки будет подключена позже в UI
+            )
+            partner_matches[p_key] = pm
 
     plan_qty: float | int | None = None
     plan_row: int | None = None
@@ -703,16 +750,11 @@ def match_order_item(
         stock_row=s_row,
         stock_sheet=s_sheet,
         stock_match_kind=s_kind,
-        agroset_found=ag_found,
-        agroset_price=ag_price,
-        agroset_row=ag_row,
-        agroset_sheet=ag_sheet,
-        agroset_match_kind=ag_kind,
+        partner_matches=partner_matches,
         prod_plan_qty=plan_qty,
         prod_plan_row=plan_row,
         price_candidates=p_cands,
         stock_candidates=s_cands,
-        agroset_candidates=ag_cands,
         flags=list(dict.fromkeys(flags)),
     )
 
@@ -722,7 +764,7 @@ def match_order(
     *,
     price_items: list[ReferenceItem],
     stock_items: list[ReferenceItem],
-    agroset_items: list[ReferenceItem] | None = None,
+    partner_prices: dict[str, list[ReferenceItem]] | None = None,
     prod_plan_items: list[ReferenceItem] | None = None,
     settings: MatcherSettings = DEFAULT_SETTINGS,
 ) -> list[MatchResult]:
@@ -731,7 +773,7 @@ def match_order(
             item,
             price_items=price_items,
             stock_items=stock_items,
-            agroset_items=agroset_items,
+            partner_prices=partner_prices,
             prod_plan_items=prod_plan_items,
             settings=settings,
         )
