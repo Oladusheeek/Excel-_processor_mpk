@@ -15,6 +15,7 @@ from loaders.base import ReferenceItem
 from loaders.order_loader import load_order
 from loaders.price_loader import load_price_list
 from loaders.stock_loader import load_stock
+from exporters.excel_exporter import ExportSettings, export_matches_to_excel
 
 
 def _load_optional_partner(path_val: str | None, slot: int) -> list[ReferenceItem] | None:
@@ -25,7 +26,7 @@ def _load_optional_partner(path_val: str | None, slot: int) -> list[ReferenceIte
 
 
 def run_matcher_check(
-    order_path: str = "эталон.xlsx",
+    order_path: str = "МПК - запрос железо 30.11.26.xlsx",
     price_path: str = "price.xlsx",
     stock_path: str = "СКЛАД МПК 01.11.26.xlsx",
     partner_1_path: str | None = None,
@@ -50,6 +51,11 @@ def run_matcher_check(
         price_items=price_res.items,
         stock_items=stock_res.items,
         partner_prices=partner_prices or None,
+    )
+    export_matches_to_excel(
+        results,
+        out_path,
+        settings=ExportSettings(include_summary_sheet=True),
     )
 
     partner_keys = [f"partner_{i}" for i in range(1, MAX_PARTNERS + 1)]
@@ -80,7 +86,6 @@ def run_matcher_check(
         rows_out.append(row_dict)
 
     df_out = pd.DataFrame(rows_out)
-    df_out.to_excel(out_path, index=False)
 
     print(f"Позиций проверено: {len(df_out)}")
     if not df_out.empty:
