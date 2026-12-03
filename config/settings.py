@@ -8,9 +8,9 @@ class MatcherSettings:
     """Настройки движка сопоставления и цветового оформления отчёта."""
 
     # Пороги нечёткого поиска (0..100, для rapidfuzz)
-    fuzzy_code_min_score: float = 82.0
+    fuzzy_code_min_score: float = 90.0
     fuzzy_name_min_score: float = 75.0
-    fuzzy_strong_score: float = 90.0
+    fuzzy_strong_score: float = 90.0 # не реализовано
     max_fuzzy_candidates: int = 3
 
     # Поведение при дублях и расхождениях
