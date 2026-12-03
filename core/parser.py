@@ -75,6 +75,64 @@ _NOTE_PATTERNS: dict[str, re.Pattern[str]] = {
     "агросеть": re.compile(r"\bагросеть\b", re.IGNORECASE),
 }
 
+# Точные стоп-значения в каноничном виде (через normalize_code_token: без пробелов/дефисов/точек/слэшей, гомоглифы сведены)
+_STOP_CODE_RAW_LIST: tuple[str, ...] = (
+    "КЗС-812",
+    "КЗС-7",
+    "t-19,5",
+    "t-19,05",
+    "t-19.5",
+    "t-19",
+    "t-XX",
+    "ZXX",
+    "z-xx",
+    "d-35",
+    "D35",
+    "Dвн=30",
+    "Dвн=35",
+    "D-12мм",
+    "L-2375мм",
+    "t=25.4",
+    "Z=17",
+    "М10х35",
+    "Z=27/15",
+    "t-19.05/Z-23/d-35",
+    "КЗС-8",
+    "КЗС-10К",
+    "КЗС-1218",
+    "ЦС50",
+    "МТЗ80",
+)
+
+_STOP_CODE_KEYS: frozenset[str] = frozenset(
+    k for raw in _STOP_CODE_RAW_LIST if (k := normalize_code_token(raw))
+)
+
+_STOP_CODE_RE = re.compile(
+    r"^(?:"
+    r"КЗС-?\d+[А-ЯЁA-Z]*"                               # КЗС-812, КЗС-7, КЗС-8, КЗС-10К, КЗС-1218
+    r"|ДОН[\s\*_-]*\d*\*?"                               # ДОН **** / ДОН...
+    r"|ЦС\d+"                                             # ЦС50
+    r"|МТЗ\d+"                                            # МТЗ80
+    r"|D(?:ВН)?\s*=?\s*-?\d+(?:[.,]\d+)?\s*(?:ММ)?"    # d-35, D35, Dвн=30, Dвн=35, D-12мм
+    r"|L\s*=?\s*-?\d+(?:[.,]\d+)?\s*(?:ММ)?"              # L-2375мм
+    r"|T\s*=?\s*-?\d+(?:[.,]\d+)?"                        # t-19,5, t-19.5, t-19, t=25.4
+    r"|Z\s*=?\s*-?\d+(?:[.,]\d+)?(?:/\d+(?:[.,]\d+)?)?"   # Z=17, Z=27/15
+    r"|М\d+\s*[XХ*]\s*\d+"                                 # М10х35
+    r"|[TDZ]?\s*-?\s*[XХ]{2,}"                            # t-XX, ZXX, z-xx
+    r")$",
+    re.IGNORECASE,
+)
+
+
+def _is_stop_code(raw_match: str, norm_code: str) -> bool:
+    cleaned_raw = re.sub(r"\s+", " ", raw_match.strip())
+    if norm_code in _STOP_CODE_KEYS:
+        return True
+    if _STOP_CODE_RE.match(cleaned_raw):
+        return True
+    return False
+
 
 @dataclass(frozen=True)
 class ParsedCode:
@@ -127,8 +185,9 @@ def split_base_and_suffix(norm_code: str) -> tuple[str, str | None]:
 
 
 def _prepare_text_for_code_scan(text: str) -> str:
-    """Разделяет слипшиеся с буквами/скобками коды."""
-    out = re.sub(r"([А-ЯЁA-Zа-яёa-z])(?=\d{2,3}[.\-]\d)", r"\1 ", text)
+    """Разделяет слипшиеся с буквами/скобками/префиксами коды."""
+    out = re.sub(r"([а-яёa-z])(?=[А-ЯЁA-Z]{2,}\s*\d)", r"\1 ", text)
+    out = re.sub(r"([А-ЯЁA-Zа-яёa-z])(?=\d{2,3}[.\-]\d)", r"\1 ", out)
     out = re.sub(r"\)(?=[А-ЯЁA-Zа-яёa-z0-9])", r") ", out)
     out = re.sub(r"(?<=[А-ЯЁA-Zа-яёa-z0-9])\(", r" (", out)
     return out
@@ -166,6 +225,9 @@ def extract_codes_from_string(
         non_overlapping: list[tuple[int, int, str, bool]] = []
         last_end = -1
         for start, end, raw_match, is_alt in raw_hits:
+            prefix_before = part[max(0, start - 4):start]
+            if re.search(r"(?<![A-Za-zА-Яа-я0-9])[TDZLtdzl]\s*-\s*$", prefix_before):
+                continue
             if start < last_end:
                 continue
             non_overlapping.append((start, end, raw_match, is_alt))
@@ -175,6 +237,8 @@ def extract_codes_from_string(
             display = format_display_code(raw_match)
             norm = normalize_code_token(raw_match)
             if not norm or norm in seen_norm:
+                continue
+            if _is_stop_code(raw_match, norm):
                 continue
             has_separators = bool(re.search(r"[.\-/]", raw_match))
             if re.fullmatch(r"\d+", norm) and not allow_pure_digits and not has_separators:
