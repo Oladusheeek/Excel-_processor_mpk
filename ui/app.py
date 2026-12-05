@@ -10,6 +10,9 @@ if str(ROOT_DIR) not in sys.path:
 
 import pandas as pd
 import streamlit as st
+import time
+import os
+import threading
 
 from config import DEFAULT_SETTINGS, RowStatus
 from core.matcher import MAX_PARTNERS, MatchResult, match_order
@@ -20,6 +23,10 @@ from loaders.order_loader import load_order
 from loaders.price_loader import load_price_list
 from loaders.stock_loader import load_stock
 
+
+def _shutdown_server(delay: float = 0.5) -> None:
+    time.sleep(delay)
+    os._exit(0)
 
 def _save_uploaded_to_temp(uploaded_file, tmp_dir: Path, fallback_name: str) -> Path:
     raw_name = uploaded_file.name if getattr(uploaded_file, "name", None) else fallback_name
@@ -186,6 +193,12 @@ def main() -> None:
         "partner_2": p2_file,
         "partner_3": p3_file,
     }
+
+    with st.sidebar:
+        st.divider()
+        if st.button("Завершить работу", use_container_width=True):
+            st.info("Приложение останавливается. Вкладку браузера можно закрыть.")
+            threading.Thread(target=_shutdown_server, args=(0.5,), daemon=True).start()
 
     st.divider()
     st.subheader("3. Параметры отчёта")
