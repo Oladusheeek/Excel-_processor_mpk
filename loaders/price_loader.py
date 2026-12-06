@@ -1,19 +1,21 @@
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
 from core.normalizer import clean_number, clean_optional_str, normalize_text
 from loaders.base import ReferenceItem, build_reference_item_from_parsed, load_workbook_sheets
 
-
 @dataclass
 class PriceLoadResult:
     items: list[ReferenceItem]
     sheets_processed: list[str]
     skipped_rows: list[tuple[str, int, str]]  # (sheet_name, row_num, reason)
+    main_items: list[ReferenceItem] = field(default_factory=list)
+    novelty_items: list[ReferenceItem] = field(default_factory=list)
+    made_to_order_items: list[ReferenceItem] = field(default_factory=list)
 
 
 _NAME_HEADER_RE = re.compile(r"^(наименование|товар|позиция|номенклатура)\b", re.IGNORECASE)
@@ -158,8 +160,15 @@ def load_price_list(file_path: str | Path) -> PriceLoadResult:
             )
             items.append(item)
 
+    main_items = [it for it in items if not it.is_made_to_order and not it.is_novelty]
+    novelty_items = [it for it in items if it.is_novelty]
+    made_to_order_items = [it for it in items if it.is_made_to_order]
+
     return PriceLoadResult(
         items=items,
         sheets_processed=sheets_processed,
         skipped_rows=skipped_rows,
+        main_items=main_items,
+        novelty_items=novelty_items,
+        made_to_order_items=made_to_order_items,
     )

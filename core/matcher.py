@@ -337,29 +337,63 @@ def _select_price_match(
     messages: list[str] = []
     flags: list[str] = []
 
-    exact = _find_exact_matches(order_item, price_items)
+    main_items = [it for it in price_items if not it.is_made_to_order and not it.is_novelty]
+    novelty_items = [it for it in price_items if it.is_novelty]
+    made_to_order_items = [it for it in price_items if it.is_made_to_order]
+    other_items = [
+        it
+        for it in price_items
+        if it not in main_items and it not in novelty_items and it not in made_to_order_items
+    ]
+
+    # Этап 1: ищем точное совпадение только на основном листе прайса.
+    # Если нашлось — лист «ИЗГОТОВЛЕНИЕ НА ЗАКАЗ» не подключаем.
+    exact = _find_exact_matches(order_item, main_items)
     if exact:
         candidates = exact
         match_kind = "exact"
     else:
-        base_hits = _find_base_suffix_matches(order_item, price_items)
-        if base_hits:
-            candidates = base_hits
-            match_kind = "base_suffix"
+        # Этап 2: точного совпадения на основном листе нет — проверяем остальные листы
+        # (сначала НОВИНКИ / прочие, затем ИЗГОТОВЛЕНИЕ НА ЗАКАЗ).
+        fallback_exact_pool = novelty_items + other_items + made_to_order_items
+        exact_secondary = _find_exact_matches(order_item, fallback_exact_pool)
+        if exact_secondary:
+            candidates = exact_secondary
+            match_kind = "exact"
         else:
-            fuzzy_hits = _find_fuzzy_matches(order_item, price_items, settings)
-            messages.append(CommentTemplates.NO_PRICE_MATCH)
-            if fuzzy_hits:
-                messages.append(
-                    CommentTemplates.FUZZY_CANDIDATES_PRICE.format(
-                        candidates=_format_fuzzy_candidates(fuzzy_hits)
-                    )
-                )
-                flags.append("price_fuzzy_only")
-                return fuzzy_hits, None, None, None, "fuzzy", messages, flags
+            # Для суффиксного и нечёткого поиска сначала смотрим основной + новинки/прочие,
+            # а «ИЗГОТОВЛЕНИЕ НА ЗАКАЗ» подключаем, если там ничего не нашлось.
+            non_mto_items = main_items + novelty_items + other_items
+            base_hits = _find_base_suffix_matches(order_item, non_mto_items) or (
+                _find_base_suffix_matches(order_item, made_to_order_items)
+                if not main_items and not novelty_items
+                else []
+            )
+            if not base_hits and made_to_order_items:
+                # Если на основном листе и в новинках совпадений нет, проверяем суффиксы в «ИЗГОТОВЛЕНИЕ НА ЗАКАЗ»
+                if not _find_base_suffix_matches(order_item, non_mto_items):
+                    base_hits = _find_base_suffix_matches(order_item, made_to_order_items)
 
-            flags.append("price_not_found")
-            return [], None, None, None, None, messages, flags
+            if base_hits:
+                candidates = base_hits
+                match_kind = "base_suffix"
+            else:
+                fuzzy_hits = _find_fuzzy_matches(order_item, non_mto_items, settings)
+                if not fuzzy_hits and made_to_order_items:
+                    fuzzy_hits = _find_fuzzy_matches(order_item, made_to_order_items, settings)
+
+                messages.append(CommentTemplates.NO_PRICE_MATCH)
+                if fuzzy_hits:
+                    messages.append(
+                        CommentTemplates.FUZZY_CANDIDATES_PRICE.format(
+                            candidates=_format_fuzzy_candidates(fuzzy_hits)
+                        )
+                    )
+                    flags.append("price_fuzzy_only")
+                    return fuzzy_hits, None, None, None, "fuzzy", messages, flags
+
+                flags.append("price_not_found")
+                return [], None, None, None, None, messages, flags
 
     primary = candidates[0].item
     price_row = primary.source_row

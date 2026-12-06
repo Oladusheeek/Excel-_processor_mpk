@@ -9,7 +9,7 @@ from core.normalizer import clean_number, clean_optional_str, normalize_code_tok
 # Каталожные коды:
 # 1) Коды с точками (от 1 точки и выше) и опциональными составными частями через дефис:
 #    например 10.01.50.400, ЖЗЛ-04.002, 02601.09, Н023.204, Р 232.10.000,
-#    90.140-01, ПУН 10.014, ИНК 10.59, ПУН 00.460, РМПК-2.127.1-3.4.000
+#    90.140-01, ПУН 10.014, ИНК 10.59, ПУН 00.460, РМПК-2.127.1-3.4.000, 125.36.113-1А
 _DOTTED_CODE_RE = re.compile(
     r"(?<![A-Za-zА-Яа-я0-9_.])"
     r"(?:(?:РСМ|КЗК|КЗР|РМПК|ЖЗЛ|УЛИГ|КУЖ|ПУН|ИНК|ГЦ|Н|Р)[\s\-]*)?"
@@ -20,7 +20,7 @@ _DOTTED_CODE_RE = re.compile(
 )
 
 # 2) Коды с дефисами / префиксами:
-#    например КЗК-12-0202900, 10-0290608, 10-0290608А, 3518050-18310, 54-0-47-2А
+#    например КЗК-12-0202900, 10-0290608, 10-0290608А, 3518050-18310, 3518050-10004, Д30-1007399А
 _DASHED_CODE_RE = re.compile(
     r"(?<![A-Za-zА-Яа-я0-9_.])"
     r"(?:(?:КЗК|КЗР|РСМ|РМПК|ЖЗЛ|УЛИГ|КУЖ|ПУН|ИНК)[\s\-]*)?"
@@ -29,20 +29,26 @@ _DASHED_CODE_RE = re.compile(
     r"(?![0-9A-Za-zА-Яа-я.])",
     re.IGNORECASE,
 )
+
 # 3) Префикс + пробел/дефис/слитно + числовой код (например «КЗК 0123000», «УЛИГ 2441200», «КУЖ 0122010», «К7006330»)
 _PREFIXED_NUM_CODE_RE = re.compile(
     r"(?<![A-Za-zА-Яа-я0-9_.])"
-    r"(?:КЗК|КЗР|РСМ|РМПК|ЖЗЛ|УЛИГ|КУЖ|ПУН|ИНК|ГЦ|К)[\s\-]*\d{5,8}[А-ЯЁA-Z]{0,2}"
+    r"(?:КЗК|КЗР|РСМ|РМПК|ЖЗЛ|УЛИГ|КУЖ|ПУН|ИНК|ГЦ|ГА|К)[\s\-]*\d{5,8}[А-ЯЁA-Z]{0,2}"
     r"(?![0-9A-Za-zА-Яа-я.])",
     re.IGNORECASE,
 )
 
-# 4) Буквенно-цифровые коды/модели техники и цилиндров (например «ЦС50», «МТЗ80»)
+# 4) Буквенно-цифровые коды цилиндров/агрегатов (модели техники вроде Т-150/СМД-60/СМД-18 режутся стоп-правилами)
 _ALNUM_MODEL_CODE_RE = re.compile(
     r"(?<![A-Za-zА-Яа-я0-9_.])"
-    r"(?:ЦС|МТЗ|ЮМЗ|Т|ДОН|АКРОС|ACROS|VECTOR|TORUM)\s*-?\d{2,4}[А-ЯЁA-Z0-9\-]*"
+    r"(?:ЦС|АКРОС|ACROS|VECTOR|TORUM)\s*-?\d{2,4}[А-ЯЁA-Z0-9\-]*"
     r"(?![0-9A-Za-zА-Яа-я.])",
     re.IGNORECASE,
+)
+
+# 5) Отдельные 7–8-значные числовые каталожные номера в тексте/коде (например 1502004, 1507001, 1502003, 86632613)
+_PLAIN_PART_NUM_RE = re.compile(
+    r"(?<![A-Za-zА-Яа-я0-9_.\-])\d{7,8}(?![A-Za-zА-Яа-я0-9_.\-])"
 )
 
 # Числительные с падежными окончаниями вроде «2-х», «3-х», «4-го» (не считать кодом)
@@ -102,6 +108,12 @@ _STOP_CODE_RAW_LIST: tuple[str, ...] = (
     "КЗС-1218",
     "ЦС50",
     "МТЗ80",
+    "Т-150",
+    "СМД-60",
+    "СМД-18",
+    "L-40mm",
+    "L=38мм",
+    "L-50mm",
 )
 
 _STOP_CODE_KEYS: frozenset[str] = frozenset(
@@ -111,11 +123,14 @@ _STOP_CODE_KEYS: frozenset[str] = frozenset(
 _STOP_CODE_RE = re.compile(
     r"^(?:"
     r"КЗС-?\d+[А-ЯЁA-Z]*"                               # КЗС-812, КЗС-7, КЗС-8, КЗС-10К, КЗС-1218
+    r"|СМД-?\d+[А-ЯЁA-Z]*"                               # СМД-60, СМД-18
+    r"|Т-\d{2,3}[А-ЯЁA-Z]*"                              # Т-150
     r"|ДОН[\s\*_-]*\d*\*?"                               # ДОН **** / ДОН...
     r"|ЦС\d+"                                             # ЦС50
     r"|МТЗ\d+"                                            # МТЗ80
-    r"|D(?:ВН)?\s*=?\s*-?\d+(?:[.,]\d+)?\s*(?:ММ)?"    # d-35, D35, Dвн=30, Dвн=35, D-12мм
-    r"|L\s*=?\s*-?\d+(?:[.,]\d+)?\s*(?:ММ)?"              # L-2375мм
+    r"|ЮМЗ\d+"                                            # ЮМЗ
+    r"|D(?:ВН)?\s*=?\s*-?\d+(?:[.,]\d+)?\s*(?:ММ|MM)?" # d-35, D35, Dвн=30, Dвн=35, D-12мм
+    r"|L\s*=?\s*-?\d+(?:[.,]\d+)?\s*(?:ММ|MM)?"         # L-2375мм, L-40mm, L-50mm
     r"|T\s*=?\s*-?\d+(?:[.,]\d+)?"                        # t-19,5, t-19.5, t-19, t=25.4
     r"|Z\s*=?\s*-?\d+(?:[.,]\d+)?(?:/\d+(?:[.,]\d+)?)?"   # Z=17, Z=27/15
     r"|М\d+\s*[XХ*]\s*\d+"                                 # М10х35
@@ -185,12 +200,57 @@ def split_base_and_suffix(norm_code: str) -> tuple[str, str | None]:
 
 
 def _prepare_text_for_code_scan(text: str) -> str:
-    """Разделяет слипшиеся с буквами/скобками/префиксами коды."""
+    """Разделяет слипшиеся с буквами/скобками/префиксами коды, не разрывая префиксы вида Д30-..."""
     out = re.sub(r"([а-яёa-z])(?=[А-ЯЁA-Z]{2,}\s*\d)", r"\1 ", text)
-    out = re.sub(r"([А-ЯЁA-Zа-яёa-z])(?=\d{2,3}[.\-]\d)", r"\1 ", out)
+    # Фиксированная ширина (2 символа в группе + 1 буква перед цифрами): не трогает одиночную «Д» в «Д30-1007399А»
+    out = re.sub(r"([А-ЯЁA-Zа-яёa-z]{2})([А-ЯЁA-Zа-яёa-z])(?=\d{2,8}[.\-])", r"\1\2 ", out)
     out = re.sub(r"\)(?=[А-ЯЁA-Zа-яёa-z0-9])", r") ", out)
     out = re.sub(r"(?<=[А-ЯЁA-Zа-яёa-z0-9])\(", r" (", out)
     return out
+
+
+def _add_candidate(
+    found: list[ParsedCode],
+    seen_norm: set[str],
+    occupied_spans: list[tuple[int, int]],
+    *,
+    start: int,
+    end: int,
+    raw_match: str,
+    source_field: str,
+    is_alternative: bool,
+    allow_pure_digits: bool,
+) -> None:
+    if _ORDINAL_NUM_RE.match(raw_match.strip()):
+        return
+
+    display = format_display_code(raw_match)
+    norm = normalize_code_token(raw_match)
+    if not norm or norm in seen_norm:
+        return
+    if _is_stop_code(raw_match, norm):
+        return
+
+    has_separators = bool(re.search(r"[.\-/]", raw_match))
+    if re.fullmatch(r"\d+", norm) and not allow_pure_digits and not has_separators:
+        return
+    if not re.search(r"\d", norm):
+        return
+
+    seen_norm.add(norm)
+    occupied_spans.append((start, end))
+    base, suffix = split_base_and_suffix(norm)
+    found.append(
+        ParsedCode(
+            raw=raw_match.strip(),
+            display=display,
+            normalized=norm,
+            base=base,
+            suffix=suffix,
+            source_field=source_field,
+            is_alternative=is_alternative,
+        )
+    )
 
 
 def extract_codes_from_string(
@@ -225,7 +285,7 @@ def extract_codes_from_string(
         non_overlapping: list[tuple[int, int, str, bool]] = []
         last_end = -1
         for start, end, raw_match, is_alt in raw_hits:
-            prefix_before = part[max(0, start - 4):start]
+            prefix_before = part[max(0, start - 4) : start]
             if re.search(r"(?<![A-Za-zА-Яа-я0-9])[TDZLtdzl]\s*-\s*$", prefix_before):
                 continue
             if start < last_end:
@@ -233,49 +293,59 @@ def extract_codes_from_string(
             non_overlapping.append((start, end, raw_match, is_alt))
             last_end = end
 
-        for _, _, raw_match, is_alt in non_overlapping:
-            display = format_display_code(raw_match)
-            norm = normalize_code_token(raw_match)
-            if not norm or norm in seen_norm:
+        occupied_spans: list[tuple[int, int]] = []
+        for start, end, raw_match, is_alt in non_overlapping:
+            _add_candidate(
+                found,
+                seen_norm,
+                occupied_spans,
+                start=start,
+                end=end,
+                raw_match=raw_match,
+                source_field=source_field,
+                is_alternative=is_alt,
+                allow_pure_digits=allow_pure_digits,
+            )
+
+        # Извлекаем 7–8-значные числовые коды (например 1502004, 1507001, 1502003, 86632613),
+        # если они не входят в уже найденные коды и не стоят после "L-" / "D-" / "T-" / "Z-".
+        for m in _PLAIN_PART_NUM_RE.finditer(part):
+            start, end = m.span()
+            if any(not (end <= o_start or start >= o_end) for o_start, o_end in occupied_spans):
                 continue
-            if _is_stop_code(raw_match, norm):
+            prefix_before = part[max(0, start - 4) : start]
+            if re.search(r"(?<![A-Za-zА-Яа-я0-9])[TDZLtdzl]\s*[-=]\s*$", prefix_before):
                 continue
-            has_separators = bool(re.search(r"[.\-/]", raw_match))
-            if re.fullmatch(r"\d+", norm) and not allow_pure_digits and not has_separators:
-                continue
-            if not re.search(r"\d", norm):
-                continue
-            seen_norm.add(norm)
-            base, suffix = split_base_and_suffix(norm)
-            found.append(
-                ParsedCode(
-                    raw=raw_match.strip(),
-                    display=display,
-                    normalized=norm,
-                    base=base,
-                    suffix=suffix,
-                    source_field=source_field,
-                    is_alternative=is_alt,
-                )
+            raw_match = m.group(0)
+            left_slice = part[:start]
+            in_parens = left_slice.count("(") > left_slice.count(")")
+            is_alt = (part_idx > 0) or in_parens
+            _add_candidate(
+                found,
+                seen_norm,
+                occupied_spans,
+                start=start,
+                end=end,
+                raw_match=raw_match,
+                source_field=source_field,
+                is_alternative=is_alt,
+                allow_pure_digits=True,
             )
 
     # Фолбэк для отдельного поля кода, если в нём записан чистый цифровой артикул (5-9 цифр)
     if not found and allow_pure_digits:
-        stripped = part.strip() if parts else prepared.strip()
+        stripped = prepared.strip()
         if re.fullmatch(r"\d{5,9}", stripped):
-            display = format_display_code(stripped)
-            norm = normalize_code_token(stripped)
-            base, suffix = split_base_and_suffix(norm)
-            found.append(
-                ParsedCode(
-                    raw=stripped,
-                    display=display,
-                    normalized=norm,
-                    base=base,
-                    suffix=suffix,
-                    source_field=source_field,
-                    is_alternative=False,
-                )
+            _add_candidate(
+                found,
+                seen_norm,
+                [],
+                start=0,
+                end=len(stripped),
+                raw_match=stripped,
+                source_field=source_field,
+                is_alternative=False,
+                allow_pure_digits=True,
             )
 
     return found
