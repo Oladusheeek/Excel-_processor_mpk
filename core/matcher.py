@@ -33,8 +33,13 @@ _EXCLUSION_TITLES: dict[str, str] = {
     "оснастка": "Оснастка",
 }
 
-_SUFFIX_TAIL_RE = re.compile(r"(?:-\d{1,3}|[А-ЯA-Z]{1,2})$")
+_SUFFIX_TAIL_RE = re.compile(r"(?:-\d{1,3}|[А-ЯЁA-Z]{1,2})$", re.IGNORECASE)
 _TRAILING_MOD_RE = re.compile(r"(?:[А-ЯЁA-Z]{1,3}|\d{1,2})+$", re.IGNORECASE)
+_LEADING_LETTERS_RE = re.compile(r"^[А-ЯЁA-Z]+", re.IGNORECASE)
+_LETTER_BLOCKS_RE = re.compile(r"[А-ЯЁA-Z]+", re.IGNORECASE)
+_DIGITS_ONLY_RE = re.compile(r"^\d+$")
+_MIN_PURE_DIGITS_LEN = 5
+
 MAX_PARTNERS = 3
 
 
@@ -42,9 +47,10 @@ MAX_PARTNERS = 3
 class MatchCandidate:
     item: ReferenceItem
     matched_code: str | None
-    match_kind: str  # "exact" | "base_suffix" | "fuzzy"
+    match_kind: str  # "exact" | "variant" | "fuzzy"
     score: float
     is_alternative_code: bool = False
+    matched_variant_key: str | None = None
 
 
 @dataclass
@@ -61,9 +67,7 @@ class PartnerMatchResult:
     match_kind: str | None = None
     candidates: list[MatchCandidate] = field(default_factory=list)
     flags: list[str] = field(default_factory=list)
-    # Справочные подсказки по наличию/цене (не добавляются в итоговый комментарий MatchResult)
     comment_hints: list[str] = field(default_factory=list)
-    # Только замечания (суффикс, конфликт характеристик, исключения, дубли с разными ценами)
     comment: str = ""
 
 
@@ -122,7 +126,7 @@ def _split_canonical_base_suffix(code_key: str) -> tuple[str, str]:
 
 
 def _code_stem_for_suffix_match(code_key: str) -> tuple[str, str]:
-    """Выделяет стержень кода и хвостовой суффикс для поиска похожих кодов с другим суффиксом."""
+    """Выделяет стержень кода и хвостовой суффикс."""
     if not code_key:
         return "", ""
     m = _TRAILING_MOD_RE.search(code_key)
@@ -130,9 +134,184 @@ def _code_stem_for_suffix_match(code_key: str) -> tuple[str, str]:
         return code_key, ""
     stem = code_key[: m.start()]
     suffix = m.group(0)
-    if len(stem) < 6 or not re.search(r"\d", stem):
+    if len(stem) < 4 or not re.search(r"\d", stem):
         return code_key, ""
     return stem, suffix
+
+
+def _is_usable_variant(key: str, exact_key: str) -> bool:
+    if not key or key == exact_key:
+        return False
+    if not re.search(r"\d", key):
+        return False
+    if _DIGITS_ONLY_RE.fullmatch(key) and len(key) < _MIN_PURE_DIGITS_LEN:
+        return False
+    return len(key) >= 4
+
+
+def _build_code_variants(
+    code_key: str,
+    *,
+    explicit_base: str | None = None,
+    explicit_suffix: str | None = None,
+) -> list[str]:
+    """
+    Строит упорядоченный список производных ключей от каноничного кода.
+    Например, для 'РСМ10101010Б' вернёт варианты с обрезкой суффикса,
+    буквенных префиксов / комбинаций букв и цифровой части ('10101010').
+    """
+    if not code_key:
+        return []
+
+    raw_variants: list[str] = []
+
+    # 1. Явная база / суффикс и стандартные хвосты
+    if explicit_base:
+        eb = _code_key(explicit_base)
+        if eb:
+            raw_variants.append(eb)
+    if explicit_suffix:
+        es = _code_key(explicit_suffix)
+        if es and code_key.endswith(es):
+            raw_variants.append(code_key[: -len(es)])
+
+    c_base, _ = _split_canonical_base_suffix(code_key)
+    if c_base:
+        raw_variants.append(c_base)
+
+    c_stem, _ = _code_stem_for_suffix_match(code_key)
+    if c_stem:
+        raw_variants.append(c_stem)
+
+    # 2. Снятие ведущих буквенных префиксов (в т.ч. покомпонентно при нескольких буквенных блоках)
+    lead_m = _LEADING_LETTERS_RE.match(code_key)
+    if lead_m and lead_m.end() < len(code_key):
+        without_lead = code_key[lead_m.end() :]
+        raw_variants.append(without_lead)
+
+        w_base, _ = _split_canonical_base_suffix(without_lead)
+        if w_base:
+            raw_variants.append(w_base)
+
+        w_stem, _ = _code_stem_for_suffix_match(without_lead)
+        if w_stem:
+            raw_variants.append(w_stem)
+
+    # 3. Комбинации удаления буквенных блоков (сначала префиксные, затем суффиксные/все буквы)
+    letter_spans = [(m.start(), m.end()) for m in _LETTER_BLOCKS_RE.finditer(code_key)]
+    if letter_spans:
+        # Удаляем каждый буквенный блок по отдельности
+        for s_idx, e_idx in letter_spans:
+            removed_one = code_key[:s_idx] + code_key[e_idx:]
+            raw_variants.append(removed_one)
+
+        # Накопительное удаление буквенных блоков слева направо
+        accum_left = code_key
+        offset = 0
+        for s_idx, e_idx in letter_spans:
+            adj_s = s_idx - offset
+            adj_e = e_idx - offset
+            accum_left = accum_left[:adj_s] + accum_left[adj_e:]
+            offset += e_idx - s_idx
+            raw_variants.append(accum_left)
+
+        # Полное удаление всех букв (остаются только цифры и разделители)
+        all_letters_stripped = _LETTER_BLOCKS_RE.sub("", code_key)
+        raw_variants.append(all_letters_stripped)
+
+        # Строго только цифры
+        digits_only = re.sub(r"\D+", "", code_key)
+        raw_variants.append(digits_only)
+
+    seen: set[str] = set()
+    result: list[str] = []
+    for cand in raw_variants:
+        ck = _code_key(cand)
+        if ck in seen or not _is_usable_variant(ck, code_key):
+            continue
+        seen.add(ck)
+        result.append(ck)
+
+    return result
+
+
+@dataclass
+class _IndexedRefList:
+    exact_map: dict[str, list[tuple[ReferenceItem, str]]]
+    variant_map: dict[str, list[tuple[ReferenceItem, str, str]]]
+
+
+class _RunMatchContext:
+    """Кэш производных кодов и индексов справочников на один запуск сверки."""
+
+    def __init__(self) -> None:
+        self._code_variants_cache: dict[tuple[str, str, str], list[str]] = {}
+        self._order_codes_cache: dict[int, list[tuple[object, str, list[str]]]] = {}
+        self._ref_index_cache: dict[int, _IndexedRefList] = {}
+
+    def get_variants(
+        self,
+        exact_key: str,
+        explicit_base: str | None = None,
+        explicit_suffix: str | None = None,
+    ) -> list[str]:
+        cache_key = (exact_key, explicit_base or "", explicit_suffix or "")
+        cached = self._code_variants_cache.get(cache_key)
+        if cached is not None:
+            return cached
+        built = _build_code_variants(
+            exact_key,
+            explicit_base=explicit_base,
+            explicit_suffix=explicit_suffix,
+        )
+        self._code_variants_cache[cache_key] = built
+        return built
+
+    def get_order_code_entries(
+        self, order_item: OrderItem
+    ) -> list[tuple[object, str, list[str]]]:
+        oid = id(order_item)
+        cached = self._order_codes_cache.get(oid)
+        if cached is not None:
+            return cached
+
+        ordered_codes = sorted(
+            order_item.codes,
+            key=lambda c: (1 if c.is_alternative else 0),
+        )
+        entries: list[tuple[object, str, list[str]]] = []
+        for oc in ordered_codes:
+            ok = _code_key(oc.normalized or oc.display)
+            if not ok:
+                continue
+            variants = self.get_variants(ok, oc.base, oc.suffix)
+            entries.append((oc, ok, variants))
+
+        self._order_codes_cache[oid] = entries
+        return entries
+
+    def get_ref_index(self, ref_items: list[ReferenceItem]) -> _IndexedRefList:
+        rid = id(ref_items)
+        cached = self._ref_index_cache.get(rid)
+        if cached is not None:
+            return cached
+
+        exact_map: dict[str, list[tuple[ReferenceItem, str]]] = {}
+        variant_map: dict[str, list[tuple[ReferenceItem, str, str]]] = {}
+
+        for ref in ref_items:
+            for c in ref.codes:
+                rk = _code_key(c.normalized or c.display)
+                if not rk:
+                    continue
+                exact_map.setdefault(rk, []).append((ref, c.display))
+
+                for v_key in self.get_variants(rk, c.base, c.suffix):
+                    variant_map.setdefault(v_key, []).append((ref, c.display, v_key))
+
+        indexed = _IndexedRefList(exact_map=exact_map, variant_map=variant_map)
+        self._ref_index_cache[rid] = indexed
+        return indexed
 
 
 def _similarity(a: str, b: str) -> float:
@@ -174,31 +353,18 @@ def _format_fuzzy_candidates(candidates: list[MatchCandidate]) -> str:
 def _find_exact_matches(
     order_item: OrderItem,
     ref_items: list[ReferenceItem],
+    ctx: _RunMatchContext,
 ) -> list[MatchCandidate]:
-    """Ищет точные совпадения по каноничному ключу кода: сначала основные, затем альтернативные."""
+    """Ищет точные совпадения по полному каноничному ключу кода: сначала основные, затем альтернативные."""
     if not order_item.codes or not ref_items:
         return []
 
-    by_code: dict[str, list[tuple[ReferenceItem, str]]] = {}
-    for ref in ref_items:
-        for c in ref.codes:
-            k = _code_key(c.normalized or c.display)
-            if k:
-                by_code.setdefault(k, []).append((ref, c.display))
-
-    ordered_order_codes = sorted(
-        order_item.codes,
-        key=lambda c: (1 if c.is_alternative else 0),
-    )
-
+    ref_idx = ctx.get_ref_index(ref_items)
     found: list[MatchCandidate] = []
     seen_ref_ids: set[int] = set()
 
-    for oc in ordered_order_codes:
-        ok = _code_key(oc.normalized or oc.display)
-        if not ok:
-            continue
-        hits = by_code.get(ok, [])
+    for oc, ok, _ in ctx.get_order_code_entries(order_item):
+        hits = ref_idx.exact_map.get(ok, [])
         for ref, disp in hits:
             if id(ref) in seen_ref_ids:
                 continue
@@ -209,91 +375,83 @@ def _find_exact_matches(
                     matched_code=disp,
                     match_kind="exact",
                     score=100.0,
-                    is_alternative_code=oc.is_alternative,
+                    is_alternative_code=bool(getattr(oc, "is_alternative", False)),
+                    matched_variant_key=ok,
                 )
             )
-        if found and not oc.is_alternative:
+        if found and not getattr(oc, "is_alternative", False):
             break
 
     return found
 
 
-def _find_base_suffix_matches(
+def _find_variant_matches(
     order_item: OrderItem,
     ref_items: list[ReferenceItem],
+    ctx: _RunMatchContext,
 ) -> list[MatchCandidate]:
-    """Ищет совпадения по базовому каноничному ключу при другом суффиксе."""
+    """
+    Ищет совпадения по производным ключам (снятие префиксов, суффиксов, буквенных блоков и цифр),
+    когда точного совпадения по полному каноничному коду нет.
+    """
     if not order_item.codes or not ref_items:
         return []
 
-    by_base: dict[str, list[tuple[ReferenceItem, str, str]]] = {}
-    for ref in ref_items:
-        for c in ref.codes:
-            rk = _code_key(c.normalized or c.display)
-            if not rk:
-                continue
-            r_base, r_suf = _split_canonical_base_suffix(rk)
-            r_stem, r_stem_suf = _code_stem_for_suffix_match(rk)
-
-            candidate_keys: list[tuple[str, str]] = []
-            if c.base:
-                cb = _code_key(c.base)
-                if len(cb) >= 4:
-                    candidate_keys.append((cb, c.suffix or r_suf))
-            if len(r_base) >= 4:
-                candidate_keys.append((r_base, r_suf))
-            if len(r_stem) >= 6:
-                candidate_keys.append((r_stem, r_stem_suf))
-
-            seen_keys_for_code: set[str] = set()
-            for b_key, b_suf in candidate_keys:
-                if b_key in seen_keys_for_code:
-                    continue
-                seen_keys_for_code.add(b_key)
-                by_base.setdefault(b_key, []).append((ref, c.display, b_suf))
-
-    ordered_order_codes = sorted(
-        order_item.codes,
-        key=lambda c: (1 if c.is_alternative else 0),
-    )
-
+    ref_idx = ctx.get_ref_index(ref_items)
     found: list[MatchCandidate] = []
     seen_ref_ids: set[int] = set()
 
-    for oc in ordered_order_codes:
-        ok = _code_key(oc.normalized or oc.display)
-        if not ok:
-            continue
-        o_base, o_suf = _split_canonical_base_suffix(ok)
-        o_stem, o_stem_suf = _code_stem_for_suffix_match(ok)
-
-        search_pairs: list[tuple[str, str]] = []
-        cand_base = _code_key(oc.base) if oc.base else o_base
-        if cand_base and len(cand_base) >= 4:
-            search_pairs.append((cand_base, oc.suffix or o_suf))
-        if o_base and len(o_base) >= 4 and o_base != cand_base:
-            search_pairs.append((o_base, o_suf))
-        if o_stem and len(o_stem) >= 6:
-            search_pairs.append((o_stem, o_stem_suf))
-
-        for s_key, s_ord_suf in search_pairs:
-            hits = by_base.get(s_key, [])
-            for ref, disp, ref_suf in hits:
+    for oc, ok, order_variants in ctx.get_order_code_entries(order_item):
+        # Сначала пробуем производные коды заявки против производных ключей справочника
+        for v_key in order_variants:
+            for ref, disp, _ in ref_idx.variant_map.get(v_key, []):
                 if id(ref) in seen_ref_ids:
-                    continue
-                if (s_ord_suf or "") == (ref_suf or ""):
                     continue
                 seen_ref_ids.add(id(ref))
                 found.append(
                     MatchCandidate(
                         item=ref,
                         matched_code=disp,
-                        match_kind="base_suffix",
+                        match_kind="variant",
                         score=92.0,
-                        is_alternative_code=oc.is_alternative,
+                        is_alternative_code=bool(getattr(oc, "is_alternative", False)),
+                        matched_variant_key=v_key,
                     )
                 )
-        if found and not oc.is_alternative:
+
+            # И против точного ключа справочника (если в справочнике код уже без префикса/суффикса)
+            for ref, disp in ref_idx.exact_map.get(v_key, []):
+                if id(ref) in seen_ref_ids:
+                    continue
+                seen_ref_ids.add(id(ref))
+                found.append(
+                    MatchCandidate(
+                        item=ref,
+                        matched_code=disp,
+                        match_kind="variant",
+                        score=92.0,
+                        is_alternative_code=bool(getattr(oc, "is_alternative", False)),
+                        matched_variant_key=v_key,
+                    )
+                )
+
+        # Также проверяем исходный ключ заявки против производных ключей справочника
+        for ref, disp, ref_v_key in ref_idx.variant_map.get(ok, []):
+            if id(ref) in seen_ref_ids:
+                continue
+            seen_ref_ids.add(id(ref))
+            found.append(
+                MatchCandidate(
+                    item=ref,
+                    matched_code=disp,
+                    match_kind="variant",
+                    score=92.0,
+                    is_alternative_code=bool(getattr(oc, "is_alternative", False)),
+                    matched_variant_key=ref_v_key,
+                )
+            )
+
+        if found and not getattr(oc, "is_alternative", False):
             break
 
     return found
@@ -360,6 +518,7 @@ def _select_price_match(
     order_item: OrderItem,
     price_items: list[ReferenceItem],
     settings: MatcherSettings,
+    ctx: _RunMatchContext,
 ) -> tuple[
     list[MatchCandidate],
     float | int | None,
@@ -381,29 +540,25 @@ def _select_price_match(
         if it not in main_items and it not in novelty_items and it not in made_to_order_items
     ]
 
-    # Этап 1: ищем точное совпадение только на основном листе прайса.
-    # Если нашлось — лист «ИЗГОТОВЛЕНИЕ НА ЗАКАЗ» не подключаем.
-    exact = _find_exact_matches(order_item, main_items)
+    exact = _find_exact_matches(order_item, main_items, ctx)
     if exact:
         candidates = exact
         match_kind = "exact"
     else:
-        # Этап 2: точного совпадения на основном листе нет — проверяем остальные листы
-        # (сначала НОВИНКИ / прочие, затем ИЗГОТОВЛЕНИЕ НА ЗАКАЗ).
         fallback_exact_pool = novelty_items + other_items + made_to_order_items
-        exact_secondary = _find_exact_matches(order_item, fallback_exact_pool)
+        exact_secondary = _find_exact_matches(order_item, fallback_exact_pool, ctx)
         if exact_secondary:
             candidates = exact_secondary
             match_kind = "exact"
         else:
             non_mto_items = main_items + novelty_items + other_items
-            base_hits = _find_base_suffix_matches(order_item, non_mto_items)
-            if not base_hits and made_to_order_items:
-                base_hits = _find_base_suffix_matches(order_item, made_to_order_items)
+            var_hits = _find_variant_matches(order_item, non_mto_items, ctx)
+            if not var_hits and made_to_order_items:
+                var_hits = _find_variant_matches(order_item, made_to_order_items, ctx)
 
-            if base_hits:
-                candidates = base_hits
-                match_kind = "base_suffix"
+            if var_hits:
+                candidates = var_hits
+                match_kind = "variant"
             else:
                 fuzzy_hits = _find_fuzzy_matches(order_item, non_mto_items, settings)
                 if not fuzzy_hits and made_to_order_items:
@@ -425,14 +580,17 @@ def _select_price_match(
     primary = candidates[0].item
     price_row = primary.source_row
     price_sheet = primary.sheet_name
+    matched_code_str = candidates[0].matched_code or (primary.raw_code or primary.raw_text or "")
 
-    if match_kind == "base_suffix":
-        flags.append("price_suffix_mismatch")
+    if match_kind != "exact":
+        flags.append("price_variant_mismatch")
+        price_hint = (
+            f"цена {primary.price}"
+            if primary.price is not None and primary.price != 0
+            else "цена не указана или равна 0"
+        )
         messages.append(
-            CommentTemplates.SUFFIX_MISMATCH_PRICE.format(
-                code=candidates[0].matched_code or (primary.raw_code or primary.raw_text or ""),
-                row=primary.source_row,
-            )
+            f"Прайс: неточное совпадение (по префиксу/суффиксу), найден код {matched_code_str} (стр. {price_row}, {price_hint})."
         )
 
     for cand in candidates:
@@ -468,6 +626,10 @@ def _select_price_match(
             flags.append("price_dup_diff_price")
             messages.append(CommentTemplates.DUPLICATE_PRICE_DIFF_PRICE.format(rows=rows_str))
 
+    # Неточное совпадение не пишем в колонку цены
+    if match_kind != "exact":
+        return candidates, None, price_row, price_sheet, match_kind, messages, flags
+
     if primary.is_made_to_order or not primary.has_price_column:
         flags.append("price_made_to_order")
         messages.append(CommentTemplates.MADE_TO_ORDER_SHEET)
@@ -493,11 +655,12 @@ def _select_partner_match(
     partner_key: str,
     partner_slot: int | None = None,
     partner_name: str | None = None,
+    ctx: _RunMatchContext,
 ) -> PartnerMatchResult:
     """
-    Ищет позицию в типовом прайсе партнёра (присутствие и цена).
-    Все сообщения собираются в `comment`, а при совпадении только по суффиксу
-    цена в `price` не передаётся (`None`), чтобы в ячейку цены ничего не писалось.
+    Ищет позицию в прайсе партнёра.
+    Все сообщения собираются в `comment`. При неточном совпадении (`match_kind != "exact"`)
+    цена в `price` не передаётся (`None`), а в `comment` пишется оповещение.
     """
     if not partner_items:
         return PartnerMatchResult(
@@ -510,33 +673,38 @@ def _select_partner_match(
     messages: list[str] = []
     flags: list[str] = []
 
-    exact = _find_exact_matches(order_item, partner_items)
+    exact = _find_exact_matches(order_item, partner_items, ctx)
     if exact:
         candidates = exact
         match_kind = "exact"
     else:
-        base_hits = _find_base_suffix_matches(order_item, partner_items)
-        if not base_hits:
+        var_hits = _find_variant_matches(order_item, partner_items, ctx)
+        if not var_hits:
             return PartnerMatchResult(
                 partner_key=partner_key,
                 partner_slot=partner_slot,
                 partner_name=partner_name,
                 found=False,
             )
-        candidates = base_hits
-        match_kind = "base_suffix"
+        candidates = var_hits
+        match_kind = "variant"
 
     primary = candidates[0].item
     p_row = primary.source_row
     p_sheet = primary.sheet_name
     label = partner_name or partner_key
-    is_suffix_only = match_kind == "base_suffix"
+    is_non_exact = match_kind != "exact"
+    matched_disp = candidates[0].matched_code or (primary.raw_code or primary.raw_text or "")
 
-    if is_suffix_only:
-        flags.append(f"{partner_key}_suffix_mismatch")
-        matched_disp = candidates[0].matched_code or (primary.raw_code or primary.raw_text or "")
+    if is_non_exact:
+        flags.append(f"{partner_key}_variant_mismatch")
+        price_hint = (
+            f"цена {primary.price}"
+            if primary.price is not None and primary.price != 0
+            else "цена не указана или равна 0"
+        )
         messages.append(
-            f"{label}: есть похожий артикул с другим суффиксом {matched_disp} (стр. {p_row})."
+            f"{label}: неточное совпадение (по префиксу/суффиксу), найден код {matched_disp} (стр. {p_row}, {price_hint})."
         )
 
     for cand in candidates:
@@ -562,10 +730,9 @@ def _select_partner_match(
             flags.append(f"{partner_key}_dup_diff_price")
             messages.append(f"{label}: несколько записей с разными ценами (стр. {rows_str}).")
 
-    # При совпадении только по суффиксу цену не проставляем
-    p_price: float | int | None = None if is_suffix_only else primary.price
+    p_price: float | int | None = None if is_non_exact else primary.price
 
-    if not is_suffix_only:
+    if not is_non_exact:
         if p_price is not None and p_price != 0:
             messages.append(f"{label}: в прайсе, цена {p_price} (стр. {p_row}).")
         else:
@@ -593,6 +760,7 @@ def _select_stock_match(
     order_item: OrderItem,
     stock_items: list[ReferenceItem],
     settings: MatcherSettings,
+    ctx: _RunMatchContext,
 ) -> tuple[
     list[MatchCandidate],
     float | int | None,
@@ -605,15 +773,15 @@ def _select_stock_match(
     messages: list[str] = []
     flags: list[str] = []
 
-    exact = _find_exact_matches(order_item, stock_items)
+    exact = _find_exact_matches(order_item, stock_items, ctx)
     if exact:
         candidates = exact
         match_kind = "exact"
     else:
-        base_hits = _find_base_suffix_matches(order_item, stock_items)
-        if base_hits:
-            candidates = base_hits
-            match_kind = "base_suffix"
+        var_hits = _find_variant_matches(order_item, stock_items, ctx)
+        if var_hits:
+            candidates = var_hits
+            match_kind = "variant"
         else:
             fuzzy_hits = _find_fuzzy_matches(order_item, stock_items, settings)
             messages.append(CommentTemplates.NO_STOCK_MATCH)
@@ -657,14 +825,19 @@ def _select_stock_match(
     primary_ready = ready_cands[0].item
     stock_row = primary_ready.source_row
     stock_sheet = primary_ready.sheet_name
+    matched_code_str = ready_cands[0].matched_code or (
+        primary_ready.raw_code or primary_ready.raw_text or ""
+    )
 
-    if match_kind == "base_suffix":
-        flags.append("stock_suffix_mismatch")
+    if match_kind != "exact":
+        flags.append("stock_variant_mismatch")
+        qty_hint = (
+            f"остаток {primary_ready.qty}"
+            if primary_ready.qty is not None
+            else "остаток не указан"
+        )
         messages.append(
-            CommentTemplates.SUFFIX_MISMATCH_STOCK.format(
-                code=ready_cands[0].matched_code or (primary_ready.raw_code or primary_ready.raw_text or ""),
-                row=primary_ready.source_row,
-            )
+            f"Склад: неточное совпадение (по префиксу/суффиксу), найден код {matched_code_str} (стр. {stock_row}, {qty_hint})."
         )
 
     has_dir_conflict = False
@@ -685,6 +858,10 @@ def _select_stock_match(
         rows_str = _format_rows(c.item for c in ready_cands)
         flags.append("stock_duplicates")
         messages.append(CommentTemplates.DUPLICATE_STOCK_ROWS.format(rows=rows_str))
+
+    # Неточное совпадение не пишем в колонку остатка
+    if match_kind != "exact":
+        return candidates, None, stock_row, stock_sheet, match_kind, messages, flags
 
     if has_dir_conflict:
         return candidates, None, stock_row, stock_sheet, match_kind, messages, flags
@@ -717,7 +894,7 @@ def _compute_row_status(
     Определяет итоговый статус строки для раскраски в Excel:
     - attention: реальные конфликты/риски (направления, заготовка/оснастка, ТОЛЬКО ДЛЯ СБОРКИ);
     - not_found: не найдено ни в прайсе, ни в остатках (включая только нечёткие подсказки);
-    - warning: частичные совпадения, суффиксы, дубли, нулевой остаток или неполные данные;
+    - warning: частичные совпадения, суффиксы/префиксы, дубли, нулевой остаток или неполные данные;
     - ok: подтверждены цена и ненулевой остаток без предупреждений и конфликтов.
     """
     attention_flags = {
@@ -737,7 +914,7 @@ def _compute_row_status(
     return RowStatus.OK
 
 
-def match_order_item(
+def _match_order_item_with_ctx(
     order_item: OrderItem,
     *,
     price_items: list[ReferenceItem],
@@ -745,6 +922,7 @@ def match_order_item(
     partner_prices: dict[str, list[ReferenceItem]] | None = None,
     prod_plan_items: list[ReferenceItem] | None = None,
     settings: MatcherSettings = DEFAULT_SETTINGS,
+    ctx: _RunMatchContext,
 ) -> MatchResult:
     messages: list[str] = []
     flags: list[str] = []
@@ -754,10 +932,10 @@ def match_order_item(
         messages.append(CommentTemplates.ONLY_FOR_ASSEMBLY)
 
     p_cands, price, p_row, p_sheet, p_kind, p_msgs, p_flags = _select_price_match(
-        order_item, price_items, settings
+        order_item, price_items, settings, ctx
     )
     s_cands, stock_qty, s_row, s_sheet, s_kind, s_msgs, s_flags = _select_stock_match(
-        order_item, stock_items, settings
+        order_item, stock_items, settings, ctx
     )
 
     messages.extend(p_msgs)
@@ -773,7 +951,8 @@ def match_order_item(
                 p_items,
                 partner_key=p_key,
                 partner_slot=idx,
-                partner_name=None,  # Идентификация по порядку/слоту загрузки будет подключена позже в UI
+                partner_name=None,
+                ctx=ctx,
             )
             partner_matches[p_key] = pm
             if pm.comment:
@@ -782,7 +961,7 @@ def match_order_item(
     plan_qty: float | int | None = None
     plan_row: int | None = None
     if prod_plan_items:
-        plan_hits = _find_exact_matches(order_item, prod_plan_items)
+        plan_hits = _find_exact_matches(order_item, prod_plan_items, ctx)
         if plan_hits:
             top_plan = plan_hits[0].item
             plan_qty = top_plan.qty
@@ -827,6 +1006,27 @@ def match_order_item(
     )
 
 
+def match_order_item(
+    order_item: OrderItem,
+    *,
+    price_items: list[ReferenceItem],
+    stock_items: list[ReferenceItem],
+    partner_prices: dict[str, list[ReferenceItem]] | None = None,
+    prod_plan_items: list[ReferenceItem] | None = None,
+    settings: MatcherSettings = DEFAULT_SETTINGS,
+) -> MatchResult:
+    ctx = _RunMatchContext()
+    return _match_order_item_with_ctx(
+        order_item,
+        price_items=price_items,
+        stock_items=stock_items,
+        partner_prices=partner_prices,
+        prod_plan_items=prod_plan_items,
+        settings=settings,
+        ctx=ctx,
+    )
+
+
 def match_order(
     order_items: list[OrderItem],
     *,
@@ -836,14 +1036,16 @@ def match_order(
     prod_plan_items: list[ReferenceItem] | None = None,
     settings: MatcherSettings = DEFAULT_SETTINGS,
 ) -> list[MatchResult]:
+    ctx = _RunMatchContext()
     return [
-        match_order_item(
+        _match_order_item_with_ctx(
             item,
             price_items=price_items,
             stock_items=stock_items,
             partner_prices=partner_prices,
             prod_plan_items=prod_plan_items,
             settings=settings,
+            ctx=ctx,
         )
         for item in order_items
     ]
