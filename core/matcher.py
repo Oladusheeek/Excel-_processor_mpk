@@ -496,8 +496,8 @@ def _select_partner_match(
 ) -> PartnerMatchResult:
     """
     Ищет позицию в типовом прайсе партнёра (присутствие и цена).
-    В `comment` сохраняются только замечания (другой суффикс, конфликт характеристик,
-    исключения, дубли с разными ценами), а наличие и цена — в `comment_hints`.
+    Все сообщения собираются в `comment`, а при совпадении только по суффиксу
+    цена в `price` не передаётся (`None`), чтобы в ячейку цены ничего не писалось.
     """
     if not partner_items:
         return PartnerMatchResult(
@@ -507,8 +507,7 @@ def _select_partner_match(
             found=False,
         )
 
-    notice_msgs: list[str] = []
-    hints: list[str] = []
+    messages: list[str] = []
     flags: list[str] = []
 
     exact = _find_exact_matches(order_item, partner_items)
@@ -531,18 +530,20 @@ def _select_partner_match(
     p_row = primary.source_row
     p_sheet = primary.sheet_name
     label = partner_name or partner_key
+    is_suffix_only = match_kind == "base_suffix"
 
-    if match_kind == "base_suffix":
+    if is_suffix_only:
         flags.append(f"{partner_key}_suffix_mismatch")
-        notice_msgs.append(
-            f"{label}: найден код с другим суффиксом {candidates[0].matched_code or (primary.raw_code or '')} (стр. {p_row})."
+        matched_disp = candidates[0].matched_code or (primary.raw_code or primary.raw_text or "")
+        messages.append(
+            f"{label}: есть похожий артикул с другим суффиксом {matched_disp} (стр. {p_row})."
         )
 
     for cand in candidates:
         conflicts = find_conflicting_directions(order_item.direction_flags, cand.item.direction_flags)
         for ord_d, ref_d in conflicts:
             flags.append(f"{partner_key}_direction_conflict")
-            notice_msgs.append(
+            messages.append(
                 f"{label}: конфликт характеристик (заявка: {ord_d}, прайс: {ref_d}, стр. {cand.item.source_row})."
             )
 
@@ -550,7 +551,7 @@ def _select_partner_match(
         if _has_exclusion(cand.item):
             ex_key = cand.item.exclusion_flags[0]
             flags.append(f"{partner_key}_exclusion_{ex_key}")
-            notice_msgs.append(
+            messages.append(
                 f"{label}: {_EXCLUSION_TITLES.get(ex_key, ex_key)} (стр. {cand.item.source_row})."
             )
 
@@ -559,16 +560,18 @@ def _select_partner_match(
         prices = {c.item.price for c in candidates if c.item.price is not None}
         if len(prices) > 1:
             flags.append(f"{partner_key}_dup_diff_price")
-            notice_msgs.append(f"{label}: несколько записей с разными ценами (стр. {rows_str}).")
+            messages.append(f"{label}: несколько записей с разными ценами (стр. {rows_str}).")
 
-    p_price = primary.price
-    if p_price is not None and p_price != 0:
-        hints.append(f"{label}: в прайсе, цена {p_price} (стр. {p_row}).")
-    else:
-        hints.append(f"{label}: позиция найдена (стр. {p_row}), цена не указана или равна 0.")
+    # При совпадении только по суффиксу цену не проставляем
+    p_price: float | int | None = None if is_suffix_only else primary.price
 
-    unique_notices = list(dict.fromkeys(m.strip() for m in notice_msgs if m and m.strip()))
-    unique_hints = list(dict.fromkeys(h.strip() for h in hints if h and h.strip()))
+    if not is_suffix_only:
+        if p_price is not None and p_price != 0:
+            messages.append(f"{label}: в прайсе, цена {p_price} (стр. {p_row}).")
+        else:
+            messages.append(f"{label}: позиция найдена (стр. {p_row}), цена не указана или равна 0.")
+
+    unique_messages = list(dict.fromkeys(m.strip() for m in messages if m and m.strip()))
 
     return PartnerMatchResult(
         partner_key=partner_key,
@@ -581,8 +584,8 @@ def _select_partner_match(
         match_kind=match_kind,
         candidates=candidates,
         flags=list(dict.fromkeys(flags)),
-        comment_hints=unique_hints,
-        comment=" ".join(unique_notices),
+        comment_hints=[],
+        comment=" ".join(unique_messages),
     )
 
 
