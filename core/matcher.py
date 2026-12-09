@@ -34,6 +34,7 @@ _EXCLUSION_TITLES: dict[str, str] = {
 }
 
 _SUFFIX_TAIL_RE = re.compile(r"(?:-\d{1,3}|[А-ЯA-Z]{1,2})$")
+_TRAILING_MOD_RE = re.compile(r"(?:[А-ЯЁA-Z]{1,3}|\d{1,2})+$", re.IGNORECASE)
 MAX_PARTNERS = 3
 
 
@@ -48,7 +49,7 @@ class MatchCandidate:
 
 @dataclass
 class PartnerMatchResult:
-    """Результат проверки позиции по одному прайсу партнёра (задел под будущие комментарии и слоты)."""
+    """Результат проверки позиции по одному прайсу партнёра."""
 
     partner_key: str
     partner_slot: int | None = None
@@ -60,8 +61,9 @@ class PartnerMatchResult:
     match_kind: str | None = None
     candidates: list[MatchCandidate] = field(default_factory=list)
     flags: list[str] = field(default_factory=list)
-    # Задел под будущую генерацию комментариев (на текущем этапе в MatchResult.comment не добавляется)
+    # Справочные подсказки по наличию/цене (не добавляются в итоговый комментарий MatchResult)
     comment_hints: list[str] = field(default_factory=list)
+    # Только замечания (суффикс, конфликт характеристик, исключения, дубли с разными ценами)
     comment: str = ""
 
 
@@ -117,6 +119,20 @@ def _split_canonical_base_suffix(code_key: str) -> tuple[str, str]:
     if len(base) < 4:
         return code_key, ""
     return base, suffix
+
+
+def _code_stem_for_suffix_match(code_key: str) -> tuple[str, str]:
+    """Выделяет стержень кода и хвостовой суффикс для поиска похожих кодов с другим суффиксом."""
+    if not code_key:
+        return "", ""
+    m = _TRAILING_MOD_RE.search(code_key)
+    if not m:
+        return code_key, ""
+    stem = code_key[: m.start()]
+    suffix = m.group(0)
+    if len(stem) < 6 or not re.search(r"\d", stem):
+        return code_key, ""
+    return stem, suffix
 
 
 def _similarity(a: str, b: str) -> float:
@@ -217,12 +233,24 @@ def _find_base_suffix_matches(
             if not rk:
                 continue
             r_base, r_suf = _split_canonical_base_suffix(rk)
+            r_stem, r_stem_suf = _code_stem_for_suffix_match(rk)
+
+            candidate_keys: list[tuple[str, str]] = []
             if c.base:
                 cb = _code_key(c.base)
                 if len(cb) >= 4:
-                    by_base.setdefault(cb, []).append((ref, c.display, c.suffix or r_suf))
-            if len(r_base) >= 4 and r_base != _code_key(c.base):
-                by_base.setdefault(r_base, []).append((ref, c.display, r_suf))
+                    candidate_keys.append((cb, c.suffix or r_suf))
+            if len(r_base) >= 4:
+                candidate_keys.append((r_base, r_suf))
+            if len(r_stem) >= 6:
+                candidate_keys.append((r_stem, r_stem_suf))
+
+            seen_keys_for_code: set[str] = set()
+            for b_key, b_suf in candidate_keys:
+                if b_key in seen_keys_for_code:
+                    continue
+                seen_keys_for_code.add(b_key)
+                by_base.setdefault(b_key, []).append((ref, c.display, b_suf))
 
     ordered_order_codes = sorted(
         order_item.codes,
@@ -237,27 +265,34 @@ def _find_base_suffix_matches(
         if not ok:
             continue
         o_base, o_suf = _split_canonical_base_suffix(ok)
-        cand_base = _code_key(oc.base) if oc.base else o_base
-        ord_suf = oc.suffix or o_suf
-        if not cand_base or len(cand_base) < 4:
-            continue
+        o_stem, o_stem_suf = _code_stem_for_suffix_match(ok)
 
-        hits = by_base.get(cand_base, [])
-        for ref, disp, ref_suf in hits:
-            if id(ref) in seen_ref_ids:
-                continue
-            if (ord_suf or "") == (ref_suf or ""):
-                continue
-            seen_ref_ids.add(id(ref))
-            found.append(
-                MatchCandidate(
-                    item=ref,
-                    matched_code=disp,
-                    match_kind="base_suffix",
-                    score=92.0,
-                    is_alternative_code=oc.is_alternative,
+        search_pairs: list[tuple[str, str]] = []
+        cand_base = _code_key(oc.base) if oc.base else o_base
+        if cand_base and len(cand_base) >= 4:
+            search_pairs.append((cand_base, oc.suffix or o_suf))
+        if o_base and len(o_base) >= 4 and o_base != cand_base:
+            search_pairs.append((o_base, o_suf))
+        if o_stem and len(o_stem) >= 6:
+            search_pairs.append((o_stem, o_stem_suf))
+
+        for s_key, s_ord_suf in search_pairs:
+            hits = by_base.get(s_key, [])
+            for ref, disp, ref_suf in hits:
+                if id(ref) in seen_ref_ids:
+                    continue
+                if (s_ord_suf or "") == (ref_suf or ""):
+                    continue
+                seen_ref_ids.add(id(ref))
+                found.append(
+                    MatchCandidate(
+                        item=ref,
+                        matched_code=disp,
+                        match_kind="base_suffix",
+                        score=92.0,
+                        is_alternative_code=oc.is_alternative,
+                    )
                 )
-            )
         if found and not oc.is_alternative:
             break
 
@@ -361,18 +396,10 @@ def _select_price_match(
             candidates = exact_secondary
             match_kind = "exact"
         else:
-            # Для суффиксного и нечёткого поиска сначала смотрим основной + новинки/прочие,
-            # а «ИЗГОТОВЛЕНИЕ НА ЗАКАЗ» подключаем, если там ничего не нашлось.
             non_mto_items = main_items + novelty_items + other_items
-            base_hits = _find_base_suffix_matches(order_item, non_mto_items) or (
-                _find_base_suffix_matches(order_item, made_to_order_items)
-                if not main_items and not novelty_items
-                else []
-            )
+            base_hits = _find_base_suffix_matches(order_item, non_mto_items)
             if not base_hits and made_to_order_items:
-                # Если на основном листе и в новинках совпадений нет, проверяем суффиксы в «ИЗГОТОВЛЕНИЕ НА ЗАКАЗ»
-                if not _find_base_suffix_matches(order_item, non_mto_items):
-                    base_hits = _find_base_suffix_matches(order_item, made_to_order_items)
+                base_hits = _find_base_suffix_matches(order_item, made_to_order_items)
 
             if base_hits:
                 candidates = base_hits
@@ -469,8 +496,8 @@ def _select_partner_match(
 ) -> PartnerMatchResult:
     """
     Ищет позицию в типовом прайсе партнёра (присутствие и цена).
-    Комментарии по партнёрам собираются в comment_hints/comment как задел для будущего этапа
-    и пока не добавляются в итоговый комментарий MatchResult.
+    В `comment` сохраняются только замечания (другой суффикс, конфликт характеристик,
+    исключения, дубли с разными ценами), а наличие и цена — в `comment_hints`.
     """
     if not partner_items:
         return PartnerMatchResult(
@@ -480,6 +507,7 @@ def _select_partner_match(
             found=False,
         )
 
+    notice_msgs: list[str] = []
     hints: list[str] = []
     flags: list[str] = []
 
@@ -506,7 +534,7 @@ def _select_partner_match(
 
     if match_kind == "base_suffix":
         flags.append(f"{partner_key}_suffix_mismatch")
-        hints.append(
+        notice_msgs.append(
             f"{label}: найден код с другим суффиксом {candidates[0].matched_code or (primary.raw_code or '')} (стр. {p_row})."
         )
 
@@ -514,7 +542,7 @@ def _select_partner_match(
         conflicts = find_conflicting_directions(order_item.direction_flags, cand.item.direction_flags)
         for ord_d, ref_d in conflicts:
             flags.append(f"{partner_key}_direction_conflict")
-            hints.append(
+            notice_msgs.append(
                 f"{label}: конфликт характеристик (заявка: {ord_d}, прайс: {ref_d}, стр. {cand.item.source_row})."
             )
 
@@ -522,7 +550,7 @@ def _select_partner_match(
         if _has_exclusion(cand.item):
             ex_key = cand.item.exclusion_flags[0]
             flags.append(f"{partner_key}_exclusion_{ex_key}")
-            hints.append(
+            notice_msgs.append(
                 f"{label}: {_EXCLUSION_TITLES.get(ex_key, ex_key)} (стр. {cand.item.source_row})."
             )
 
@@ -531,14 +559,15 @@ def _select_partner_match(
         prices = {c.item.price for c in candidates if c.item.price is not None}
         if len(prices) > 1:
             flags.append(f"{partner_key}_dup_diff_price")
-            hints.append(f"{label}: несколько записей с разными ценами (стр. {rows_str}).")
+            notice_msgs.append(f"{label}: несколько записей с разными ценами (стр. {rows_str}).")
 
     p_price = primary.price
     if p_price is not None and p_price != 0:
-        hints.append(f"{label}: в наличии, цена {p_price} (стр. {p_row}).")
+        hints.append(f"{label}: в прайсе, цена {p_price} (стр. {p_row}).")
     else:
         hints.append(f"{label}: позиция найдена (стр. {p_row}), цена не указана или равна 0.")
 
+    unique_notices = list(dict.fromkeys(m.strip() for m in notice_msgs if m and m.strip()))
     unique_hints = list(dict.fromkeys(h.strip() for h in hints if h and h.strip()))
 
     return PartnerMatchResult(
@@ -553,7 +582,7 @@ def _select_partner_match(
         candidates=candidates,
         flags=list(dict.fromkeys(flags)),
         comment_hints=unique_hints,
-        comment=" ".join(unique_hints),
+        comment=" ".join(unique_notices),
     )
 
 
@@ -744,6 +773,8 @@ def match_order_item(
                 partner_name=None,  # Идентификация по порядку/слоту загрузки будет подключена позже в UI
             )
             partner_matches[p_key] = pm
+            if pm.comment:
+                messages.append(pm.comment)
 
     plan_qty: float | int | None = None
     plan_row: int | None = None

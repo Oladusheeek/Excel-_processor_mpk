@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from core.parser import extract_codes_from_string, parse_row
+from core.parser import extract_codes_from_string, parse_row, _prepare_text_for_code_scan
 
 
 CASES: list[tuple[str, str | None]] = [
@@ -19,6 +19,16 @@ CASES: list[tuple[str, str | None]] = [
     ("Шкив 2-х ручейный чугун", "ПУН 10.014"),
     ("Диск РСМ-10.01.15.102В/ 10.01.15.102Г", None),
     ("вариатор кзк 0123000/10.01.18.060б", None),
+    ("Шкив заднего контрпривода 4-х руч. в сборе Вектор, Дон 10.14.00.130А", None),
+    ("Шкив натяжной 1-руч. для ремня 5НВ в сборе Акрос, РСМ-1401,РСМ-161, Вектор 101.01.10.210", None),
+    ("Решето верхнее Вектор 101.01.06.030", None),
+    ("Крюк наклонной камеры ДОН, Вектор 3518060-16426 (до 2006 года выпуска)", None),
+    ("Блок пружин (на 9м. жатку) Акрос, Вектор, Дон 142.03.00.340", None),
+    ("3518050-18460Б-01", None),
+    ("3518050-18460-01ТР", None),
+    ("ТА 087.016.100.000", None),
+    
+    
 ]
 
 
@@ -45,9 +55,6 @@ def run_checks() -> None:
         if row.warnings:
             print("WARN :", row.warnings)
 
-    print("=" * 72)
-    print("Прямой вызов extract_codes_from_string на Д30-1007399А:")
-    print(extract_codes_from_string("Втулка Д30-1007399А", source_field="raw_text"))
 
 
 if __name__ == "__main__":
