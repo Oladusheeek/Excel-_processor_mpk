@@ -648,6 +648,13 @@ def _select_price_match(
     return candidates, primary.price, price_row, price_sheet, match_kind, messages, flags
 
 
+def _format_partner_fuzzy_candidates(candidates: list[MatchCandidate]) -> str:
+    labels = [
+        f"{c.matched_code or (c.item.raw_text or '')[:35]} (стр. {c.item.source_row}, {_format_pct(c.score)}%)"
+        for c in candidates
+    ]
+    return "; ".join(labels)
+
 def _select_partner_match(
     order_item: OrderItem,
     partner_items: list[ReferenceItem] | None,
@@ -655,12 +662,14 @@ def _select_partner_match(
     partner_key: str,
     partner_slot: int | None = None,
     partner_name: str | None = None,
+    settings: MatcherSettings = DEFAULT_SETTINGS,
     ctx: _RunMatchContext,
 ) -> PartnerMatchResult:
     """
     Ищет позицию в прайсе партнёра.
-    Все сообщения собираются в `comment`. При неточном совпадении (`match_kind != "exact"`)
-    цена в `price` не передаётся (`None`), а в `comment` пишется оповещение.
+    Порядок: exact -> variant -> (только при пустом результате) fuzzy.
+    При fuzzy-фолбеке: found=False, price=None, row=None, но в comment добавляется
+    подсказка с кандидатами, строкой и процентом схожести.
     """
     if not partner_items:
         return PartnerMatchResult(
@@ -672,6 +681,7 @@ def _select_partner_match(
 
     messages: list[str] = []
     flags: list[str] = []
+    label = partner_name or partner_key
 
     exact = _find_exact_matches(order_item, partner_items, ctx)
     if exact:
@@ -679,20 +689,43 @@ def _select_partner_match(
         match_kind = "exact"
     else:
         var_hits = _find_variant_matches(order_item, partner_items, ctx)
-        if not var_hits:
+        if var_hits:
+            candidates = var_hits
+            match_kind = "variant"
+        else:
+            fuzzy_min_score = getattr(settings, "fuzzy_code_min_score", 90.0)
+            fuzzy_hits = _find_fuzzy_matches(order_item, partner_items, settings)
+            strong_fuzzy = [c for c in fuzzy_hits if c.score >= fuzzy_min_score]
+            if not strong_fuzzy:
+                return PartnerMatchResult(
+                    partner_key=partner_key,
+                    partner_slot=partner_slot,
+                    partner_name=partner_name,
+                    found=False,
+                )
+
+            formatted = _format_partner_fuzzy_candidates(strong_fuzzy)
             return PartnerMatchResult(
                 partner_key=partner_key,
                 partner_slot=partner_slot,
                 partner_name=partner_name,
                 found=False,
+                price=None,
+                row=None,
+                sheet=None,
+                match_kind="fuzzy",
+                candidates=strong_fuzzy,
+                flags=[f"{partner_key}_fuzzy_only"],
+                comment_hints=[],
+                comment=CommentTemplates.FUZZY_CANDIDATES_PARTNER.format(
+                    partner=label,
+                    candidates=formatted,
+                ),
             )
-        candidates = var_hits
-        match_kind = "variant"
 
     primary = candidates[0].item
     p_row = primary.source_row
     p_sheet = primary.sheet_name
-    label = partner_name or partner_key
     is_non_exact = match_kind != "exact"
     matched_disp = candidates[0].matched_code or (primary.raw_code or primary.raw_text or "")
 
@@ -952,6 +985,7 @@ def _match_order_item_with_ctx(
                 partner_key=p_key,
                 partner_slot=idx,
                 partner_name=None,
+                settings=settings,
                 ctx=ctx,
             )
             partner_matches[p_key] = pm

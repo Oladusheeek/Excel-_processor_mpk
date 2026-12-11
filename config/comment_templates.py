@@ -37,5 +37,6 @@ class CommentTemplates:
 
     FUZZY_CANDIDATES_PRICE = "Похожие позиции в прайсе: {candidates}."
     FUZZY_CANDIDATES_STOCK = "Похожие позиции на складе: {candidates}."
+    FUZZY_CANDIDATES_PARTNER = "Похожие позиции ({partner}): {candidates}."
     FUZZY_CANDIDATES = "Похожие позиции: {candidates}."
     PROD_PLAN_INFO = "Плановый выпуск: {qty} {unit} (стр. {row})."
