@@ -105,12 +105,13 @@ def _render_run_output(run_state: dict[str, object]) -> None:
 
     st.success(f"Готово! Проверено позиций: {len(results)}.")
 
-    m1, m2, m3, m4, m5 = st.columns(5)
+    m1, m2, m3, m4, m5, m6 = st.columns(6)
     m1.metric("Всего позиций", len(results))
     m2.metric("OK", sum(1 for r in results if r.status == RowStatus.OK))
-    m3.metric("Warning", sum(1 for r in results if r.status == RowStatus.WARNING))
-    m4.metric("Attention", sum(1 for r in results if r.status == RowStatus.ATTENTION))
-    m5.metric("Not found", sum(1 for r in results if r.status == RowStatus.NOT_FOUND))
+    m3.metric("Подсказка", sum(1 for r in results if r.status == RowStatus.HINT))
+    m4.metric("Предупреждение", sum(1 for r in results if r.status == RowStatus.WARNING))
+    m5.metric("ВНИМАНИЕ", sum(1 for r in results if r.status == RowStatus.ATTENTION))
+    m6.metric("КРИТИЧНО", sum(1 for r in results if r.status == RowStatus.CRITICAL))
 
     if partner_counts:
         p_cols = st.columns(len(partner_counts))

@@ -922,27 +922,73 @@ def _compute_row_status(
     price: float | int | None,
     stock_qty: float | int | None,
     flags: list[str],
+    partner_flags: list[str] | None = None,
 ) -> RowStatus:
     """
-    Определяет итоговый статус строки для раскраски в Excel:
-    - attention: реальные конфликты/риски (направления, заготовка/оснастка, ТОЛЬКО ДЛЯ СБОРКИ);
-    - not_found: не найдено ни в прайсе, ни в остатках (включая только нечёткие подсказки);
-    - warning: частичные совпадения, суффиксы/префиксы, дубли, нулевой остаток или неполные данные;
-    - ok: подтверждены цена и ненулевой остаток без предупреждений и конфликтов.
+    Определяет итоговый статус строки по приоритетам:
+    Критично -> Внимание -> Предупреждение -> Подсказка -> ОК.
     """
-    attention_flags = {
-        "order_only_for_assembly",
+    flag_set = set(flags)
+    p_flags = set(partner_flags or ())
+    has_own_confirmed_data = price is not None or stock_qty is not None
+
+    # 1. Критично: конфликты направлений и исключения (свои и партнёрские при отсутствии своих подтверждённых данных)
+    own_critical_exact = {
         "price_direction_conflict",
         "stock_direction_conflict",
     }
-    if any(f in attention_flags or f.startswith("stock_excluded_") for f in flags):
+    if any(
+        f in own_critical_exact
+        or f.startswith("price_exclusion_")
+        or f.startswith("stock_excluded_")
+        for f in flag_set
+    ):
+        return RowStatus.CRITICAL
+
+    if not has_own_confirmed_data and any(
+        f.endswith("_direction_conflict") or "_exclusion_" in f for f in p_flags
+    ):
+        return RowStatus.CRITICAL
+
+    # 2. Внимание: разные цены при дублях, нулевой остаток, «только для сборки»
+    attention_flags = {
+        "price_dup_diff_price",
+        "stock_zero",
+        "order_only_for_assembly",
+    }
+    if any(f in attention_flags for f in flag_set):
         return RowStatus.ATTENTION
 
-    if price is None and stock_qty is None:
-        return RowStatus.NOT_FOUND
+    if not has_own_confirmed_data and any(f.endswith("_dup_diff_price") for f in p_flags):
+        return RowStatus.ATTENTION
 
-    if flags:
+    # 3. Предупреждение: дубли с одинаковой ценой/остатком, неточные совпадения, не найдено, цена 0/нет, под заказ
+    warning_flags = {
+        "price_dup_same_price",
+        "stock_duplicates",
+        "price_variant_mismatch",
+        "stock_variant_mismatch",
+        "price_zero_or_missing",
+        "price_made_to_order",
+    }
+    if any(f in warning_flags for f in flag_set):
         return RowStatus.WARNING
+
+    if not has_own_confirmed_data and any(f.endswith("_variant_mismatch") for f in p_flags):
+        return RowStatus.WARNING
+
+    # 4. Подсказка: только нечёткие кандидаты и новинки
+    hint_flags = {
+        "price_fuzzy_only",
+        "stock_fuzzy_only",
+        "price_novelty",
+        "price_not_found",
+        "stock_not_found",
+    }
+    if any(f in hint_flags for f in flag_set) or (
+        not has_own_confirmed_data and any(f.endswith("_fuzzy_only") for f in p_flags)
+    ):
+        return RowStatus.HINT
 
     return RowStatus.OK
 
@@ -977,6 +1023,7 @@ def _match_order_item_with_ctx(
     flags.extend(s_flags)
 
     partner_matches: dict[str, PartnerMatchResult] = {}
+    partner_flags: list[str] = []
     if partner_prices:
         for idx, (p_key, p_items) in enumerate(list(partner_prices.items())[:MAX_PARTNERS], start=1):
             pm = _select_partner_match(
@@ -989,6 +1036,7 @@ def _match_order_item_with_ctx(
                 ctx=ctx,
             )
             partner_matches[p_key] = pm
+            partner_flags.extend(pm.flags)
             if pm.comment:
                 messages.append(pm.comment)
 
@@ -1014,6 +1062,7 @@ def _match_order_item_with_ctx(
         price=price,
         stock_qty=stock_qty,
         flags=flags,
+        partner_flags=partner_flags,
     )
 
     unique_messages = list(dict.fromkeys(m.strip() for m in messages if m and m.strip()))

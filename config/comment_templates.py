@@ -4,10 +4,11 @@ from enum import Enum
 
 
 class RowStatus(str, Enum):
-    OK = "ok"
-    WARNING = "warning"
-    ATTENTION = "attention"
-    NOT_FOUND = "not_found"
+    OK = "ОК"
+    HINT = "Подсказка"
+    WARNING = "Предупреждение"
+    ATTENTION = "Внимание"
+    CRITICAL = "Критично"
 
 
 class CommentTemplates:

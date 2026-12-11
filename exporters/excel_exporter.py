@@ -34,10 +34,11 @@ _UNIT_HEADER_RE = re.compile(
 )
 
 _STATUS_FILLS: dict[RowStatus, PatternFill] = {
-    RowStatus.OK: PatternFill(start_color="E8F5E9", end_color="E8F5E9", fill_type="solid"),
-    RowStatus.WARNING: PatternFill(start_color="FFF8E1", end_color="FFF8E1", fill_type="solid"),
-    RowStatus.ATTENTION: PatternFill(start_color="FFEBEE", end_color="FFEBEE", fill_type="solid"),
-    RowStatus.NOT_FOUND: PatternFill(start_color="F3F4F6", end_color="F3F4F6", fill_type="solid"),
+    RowStatus.OK: PatternFill(start_color="E8F5E9", end_color="E8F5E9", fill_type="solid"),         # мягкий зелёный
+    RowStatus.HINT: PatternFill(start_color="EFF6FF", end_color="EFF6FF", fill_type="solid"),       # мягкий голубой (Подсказка)
+    RowStatus.WARNING: PatternFill(start_color="F3F4F6", end_color="F3F4F6", fill_type="solid"),    # светло-серый (Предупреждение)
+    RowStatus.ATTENTION: PatternFill(start_color="FFF8E1", end_color="FFF8E1", fill_type="solid"),  # тёплый янтарный/жёлтый (Внимание)
+    RowStatus.CRITICAL: PatternFill(start_color="FFEBEE", end_color="FFEBEE", fill_type="solid"),   # светло-красный (Критично)
 }
 
 _HEADER_FILL = PatternFill(start_color="1F3A52", end_color="1F3A52", fill_type="solid")
@@ -142,10 +143,11 @@ def _write_summary_sheet(
 
     summary_rows: list[tuple[str, Any]] = [
         ("Всего позиций в заявке", total),
-        ("Статус: ok", status_counts[RowStatus.OK]),
-        ("Статус: warning", status_counts[RowStatus.WARNING]),
-        ("Статус: attention", status_counts[RowStatus.ATTENTION]),
-        ("Статус: not_found", status_counts[RowStatus.NOT_FOUND]),
+        ("Статус: ОК", status_counts[RowStatus.OK]),
+        ("Статус: Подсказка", status_counts[RowStatus.HINT]),
+        ("Статус: Предупреждение", status_counts[RowStatus.WARNING]),
+        ("Статус: Внимание", status_counts[RowStatus.ATTENTION]),
+        ("Статус: Критично", status_counts[RowStatus.CRITICAL]),
         ("Найдена цена в основном прайсе", with_price),
         ("Найден остаток на складе", with_stock),
     ]
