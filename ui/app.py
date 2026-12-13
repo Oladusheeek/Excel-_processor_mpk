@@ -16,7 +16,7 @@ import threading
 
 from config import DEFAULT_SETTINGS, RowStatus
 from core.matcher import MAX_PARTNERS, MatchResult, match_order
-from exporters.excel_exporter import ExportSettings, export_matches_to_excel
+from exporters.excel_exporter import ExportSettings, export_matches_to_excel, _extract_order_canonical_code
 from loaders.partner_price_loader import load_partner_price
 from loaders.base import ReferenceItem
 from loaders.order_loader import load_order
@@ -52,13 +52,13 @@ def _track_partner_upload_order(slot_keys: list[str]) -> list[str]:
     return list(upload_order)
 
 
-def _extract_order_canonical_code(order_item) -> str:
-    codes = getattr(order_item, "codes", None) or []
-    if not codes:
-        return "—"
-    primary = next((c for c in codes if not getattr(c, "is_alternative", False)), codes[0])
-    val = getattr(primary, "normalized", None) or getattr(primary, "display", None)
-    return str(val) if val else "—"
+# def _extract_order_canonical_code(order_item) -> str:
+#     codes = getattr(order_item, "codes", None) or []
+#     if not codes:
+#         return "—"
+#     primary = next((c for c in codes if not getattr(c, "is_alternative", False)), codes[0])
+#     val = getattr(primary, "normalized", None) or getattr(primary, "display", None)
+#     return str(val) if val else "—"
 
 
 def _build_preview_df(results: list[MatchResult], active_partner_keys: list[str]) -> pd.DataFrame:
@@ -69,7 +69,7 @@ def _build_preview_df(results: list[MatchResult], active_partner_keys: list[str]
             "Строка заявки": oi.source_row,
             "Раздел": oi.section_name or "",
             "Артикул / Код": oi.raw_code or "—",
-            "Каноничный код": _extract_order_canonical_code(oi),
+            "Каноничный код": _extract_order_canonical_code(oi) or "",
             "Наименование": oi.raw_text or "—",
             "Кол-во": oi.qty,
             "Цена (Прайс)": r.price,

@@ -57,9 +57,30 @@ def _extract_order_canonical_code(order_item: Any) -> str | None:
     codes = getattr(order_item, "codes", None) or []
     if not codes:
         return None
-    primary = next((c for c in codes if not getattr(c, "is_alternative", False)), codes[0])
-    val = getattr(primary, "normalized", None) or getattr(primary, "display", None)
-    return str(val) if val else None
+
+    ordered = sorted(
+        codes,
+        key=lambda c: (1 if getattr(c, "is_alternative", False) else 0),
+    )
+
+    unique_codes: list[str] = []
+    seen: set[str] = set()
+    for code in ordered:
+        raw_val = getattr(code, "normalized", None) or getattr(code, "display", None)
+        if raw_val is None:
+            continue
+        text = str(raw_val).strip()
+        if not text:
+            continue
+        dedup_key = text.casefold()
+        if dedup_key in seen:
+            continue
+        seen.add(dedup_key)
+        unique_codes.append(text)
+
+    if not unique_codes:
+        return None
+    return "\n".join(unique_codes)
 
 def _is_unit_header(header: str) -> bool:
     cleaned = " ".join(header.strip().split())
@@ -299,6 +320,7 @@ def export_matches_to_excel(
             title_lower = columns_spec[col_idx - 1][0].lower()
             is_status_col = title_lower == "статус"
             is_comment_col = title_lower == "комментарий"
+            is_canonical_col = title_lower == "каноничный код"
 
             cell.font = _BOLD_FONT if is_status_col else _DATA_FONT
             if row_fill is not None:
@@ -307,7 +329,12 @@ def export_matches_to_excel(
             cell.alignment = Alignment(
                 horizontal="center" if is_status_col else ("left" if is_comment_col else "general"),
                 vertical="top",
-                wrap_text=is_comment_col or "наименование" in title_lower or "номенклатура" in title_lower,
+                wrap_text=(
+                    is_comment_col
+                    or is_canonical_col
+                    or "наименование" in title_lower
+                    or "номенклатура" in title_lower
+                ),
             )
 
     last_col_letter = get_column_letter(len(columns_spec))
