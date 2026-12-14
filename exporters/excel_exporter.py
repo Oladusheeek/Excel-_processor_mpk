@@ -53,6 +53,24 @@ _THIN_SIDE = Side(border_style="thin", color="D1D5DB")
 _CELL_BORDER = Border(left=_THIN_SIDE, right=_THIN_SIDE, top=_THIN_SIDE, bottom=_THIN_SIDE)
 
 
+def format_code_matrix_or_value(
+    per_code_map: dict[str, Any] | None,
+    single_value: Any,
+) -> Any:
+    """
+    Если кодов больше одного (len(per_code_map) > 1) — возвращает строку матрицы вида
+    'код1:значение\nкод2:не найдено'. Если код один или пусто — возвращает single_value.
+    """
+    if not per_code_map or len(per_code_map) <= 1:
+        return single_value
+
+    lines: list[str] = []
+    for code, val in per_code_map.items():
+        val_str = "не найдено" if val is None else str(val)
+        lines.append(f"{code}:{val_str}")
+    return "\n".join(lines)
+
+
 def _extract_order_canonical_code(order_item: Any) -> str | None:
     codes = getattr(order_item, "codes", None) or []
     if not codes:
@@ -81,6 +99,7 @@ def _extract_order_canonical_code(order_item: Any) -> str | None:
     if not unique_codes:
         return None
     return "\n".join(unique_codes)
+
 
 def _is_unit_header(header: str) -> bool:
     cleaned = " ".join(header.strip().split())
@@ -248,7 +267,6 @@ def export_matches_to_excel(
     if settings.include_canonical_code_col:
         columns_spec.append(("Каноничный код", "order"))
 
-        
     for idx in kept_source_col_indices:
         columns_spec.append((source_headers[idx], "order"))
 
@@ -298,12 +316,19 @@ def export_matches_to_excel(
             raw_val = oi.raw_cells[idx] if idx < len(oi.raw_cells) else None
             values.append(_format_cell_for_excel(raw_val))
 
-        values.append(_format_cell_for_excel(r.price))
-        values.append(_format_cell_for_excel(r.stock_qty))
+        price_cell_val = format_code_matrix_or_value(r.per_code_prices, r.price)
+        stock_cell_val = format_code_matrix_or_value(r.per_code_stock, r.stock_qty)
+
+        values.append(_format_cell_for_excel(price_cell_val))
+        values.append(_format_cell_for_excel(stock_cell_val))
 
         for p_key in partner_keys:
             pm = r.partner_matches.get(p_key)
-            values.append(_format_cell_for_excel(pm.price if pm else None))
+            p_cell_val = format_code_matrix_or_value(
+                pm.per_code_prices if pm else None,
+                pm.price if pm else None,
+            )
+            values.append(_format_cell_for_excel(p_cell_val))
 
         values.append(r.status.value)
         values.append(r.comment or "")
@@ -315,12 +340,20 @@ def export_matches_to_excel(
                 pm = r.partner_matches.get(p_key)
                 values.append(pm.row if pm else None)
 
+        max_lines = 1
         for col_idx, val in enumerate(values, start=1):
             cell = ws.cell(row_offset, col_idx, val)
             title_lower = columns_spec[col_idx - 1][0].lower()
             is_status_col = title_lower == "статус"
             is_comment_col = title_lower == "комментарий"
             is_canonical_col = title_lower == "каноничный код"
+            is_matrix_col = (
+                title_lower in {"цена (прайс)", "остаток (склад)"}
+                or title_lower.endswith(": цена")
+            )
+
+            if isinstance(val, str) and "\n" in val:
+                max_lines = max(max_lines, val.count("\n") + 1)
 
             cell.font = _BOLD_FONT if is_status_col else _DATA_FONT
             if row_fill is not None:
@@ -332,10 +365,14 @@ def export_matches_to_excel(
                 wrap_text=(
                     is_comment_col
                     or is_canonical_col
+                    or is_matrix_col
                     or "наименование" in title_lower
                     or "номенклатура" in title_lower
                 ),
             )
+
+        if max_lines > 1:
+            ws.row_dimensions[row_offset].height = max(18, max_lines * 15)
 
     last_col_letter = get_column_letter(len(columns_spec))
     ws.auto_filter.ref = f"A1:{last_col_letter}{max(1, ws.max_row)}"

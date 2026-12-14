@@ -69,6 +69,7 @@ class PartnerMatchResult:
     flags: list[str] = field(default_factory=list)
     comment_hints: list[str] = field(default_factory=list)
     comment: str = ""
+    per_code_prices: dict[str, float | int | None] = field(default_factory=dict)
 
 
 @dataclass
@@ -97,6 +98,8 @@ class MatchResult:
     price_candidates: list[MatchCandidate] = field(default_factory=list)
     stock_candidates: list[MatchCandidate] = field(default_factory=list)
     flags: list[str] = field(default_factory=list)
+    per_code_prices: dict[str, float | int | None] = field(default_factory=dict)
+    per_code_stock: dict[str, float | int | None] = field(default_factory=dict)
 
 
 def _clamp_pct(score: float) -> float:
@@ -235,6 +238,103 @@ def _build_code_variants(
     return result
 
 
+def _ordered_unique_order_codes(
+    order_item: OrderItem,
+    ctx: _RunMatchContext,
+) -> list[tuple[str, object]]:
+    """Возвращает упорядоченный список (метка_кода, объект_кода) без дублей по ключу."""
+    seen_keys: set[str] = set()
+    unique_items: list[tuple[str, object]] = []
+    for oc, ok, _ in ctx.get_order_code_entries(order_item):
+        if ok in seen_keys:
+            continue
+        label = str(getattr(oc, "display", None) or getattr(oc, "normalized", None) or ok).strip()
+        if not label:
+            continue
+        seen_keys.add(ok)
+        unique_items.append((label, oc))
+    return unique_items
+
+
+def _single_code_order_view(order_item: OrderItem, single_code: object) -> OrderItem:
+    """Лёгкий объект позиции заявки с одним конкретным кодом для независимого поиска."""
+    solo = OrderItem(
+        sheet_name=order_item.sheet_name,
+        source_row=order_item.source_row,
+        raw_text=order_item.raw_text,
+        raw_code=order_item.raw_code,
+        raw_qty=order_item.raw_qty,
+        raw_unit=order_item.raw_unit,
+        raw_note=order_item.raw_note,
+        norm_text=order_item.norm_text,
+        qty=order_item.qty,
+        section_name=order_item.section_name,
+        codes=[single_code],  # type: ignore[list-item]
+        exclusion_flags=list(order_item.exclusion_flags),
+        direction_flags=list(order_item.direction_flags),
+        note_flags=list(order_item.note_flags),
+        warnings=list(order_item.warnings),
+        headers=list(order_item.headers),
+        raw_cells=list(order_item.raw_cells),
+    )
+    object.__setattr__(solo, "_is_solo_view", True)
+    return solo
+
+
+def _compute_per_code_values(
+    order_item: OrderItem,
+    *,
+    price_items: list[ReferenceItem],
+    stock_items: list[ReferenceItem],
+    partner_prices: dict[str, list[ReferenceItem]] | None,
+    settings: MatcherSettings,
+    ctx: _RunMatchContext,
+) -> tuple[
+    dict[str, float | int | None],
+    dict[str, float | int | None],
+    dict[str, dict[str, float | int | None]],
+]:
+    """Считает цену в прайсе, остаток на складе и цены партнёров отдельно по каждому уникальному коду."""
+    unique_codes = _ordered_unique_order_codes(order_item, ctx)
+    per_code_prices: dict[str, float | int | None] = {}
+    per_code_stock: dict[str, float | int | None] = {}
+    per_code_partners: dict[str, dict[str, float | int | None]] = {}
+
+    if len(unique_codes) <= 1:
+        return per_code_prices, per_code_stock, per_code_partners
+
+    active_partners = list(partner_prices.items())[:MAX_PARTNERS] if partner_prices else []
+    for p_key, _ in active_partners:
+        per_code_partners[p_key] = {}
+
+    for label, oc in unique_codes:
+        solo_item = _single_code_order_view(order_item, oc)
+
+        _, solo_price, _, _, _, _, _ = _select_price_match(
+            solo_item, price_items, settings, ctx
+        )
+        _, solo_stock, _, _, _, _, _ = _select_stock_match(
+            solo_item, stock_items, settings, ctx
+        )
+
+        per_code_prices[label] = solo_price
+        per_code_stock[label] = solo_stock
+
+        for idx, (p_key, p_items) in enumerate(active_partners, start=1):
+            pm_solo = _select_partner_match(
+                solo_item,
+                p_items,
+                partner_key=p_key,
+                partner_slot=idx,
+                partner_name=None,
+                settings=settings,
+                ctx=ctx,
+            )
+            per_code_partners[p_key][label] = pm_solo.price
+        # entries = ctx.get_order_code_entries(solo_item) # for debug purposes
+        # print("SOLO:", label, "entries:", [(ok, bool(ctx.get_ref_index(price_items).exact_map.get(ok))) for _, ok, _ in entries])
+    return per_code_prices, per_code_stock, per_code_partners
+
 @dataclass
 class _IndexedRefList:
     exact_map: dict[str, list[tuple[ReferenceItem, str]]]
@@ -267,13 +367,13 @@ class _RunMatchContext:
         self._code_variants_cache[cache_key] = built
         return built
 
-    def get_order_code_entries(
-        self, order_item: OrderItem
-    ) -> list[tuple[object, str, list[str]]]:
+    def get_order_code_entries(self, order_item: OrderItem, *, use_cache: bool = True, ) -> list[tuple[object, str, list[str]]]:
+        effective_cache = use_cache and not getattr(order_item, "_is_solo_view", False)
         oid = id(order_item)
-        cached = self._order_codes_cache.get(oid)
-        if cached is not None:
-            return cached
+        if effective_cache:
+            cached = self._order_codes_cache.get(oid)
+            if cached is not None:
+                return cached
 
         ordered_codes = sorted(
             order_item.codes,
@@ -287,31 +387,32 @@ class _RunMatchContext:
             variants = self.get_variants(ok, oc.base, oc.suffix)
             entries.append((oc, ok, variants))
 
-        self._order_codes_cache[oid] = entries
+        if effective_cache:
+            self._order_codes_cache[oid] = entries
         return entries
 
     def get_ref_index(self, ref_items: list[ReferenceItem]) -> _IndexedRefList:
-        rid = id(ref_items)
-        cached = self._ref_index_cache.get(rid)
-        if cached is not None:
-            return cached
+            rid = id(ref_items)
+            cached = self._ref_index_cache.get(rid)
+            if cached is not None:
+                return cached
 
-        exact_map: dict[str, list[tuple[ReferenceItem, str]]] = {}
-        variant_map: dict[str, list[tuple[ReferenceItem, str, str]]] = {}
+            exact_map: dict[str, list[tuple[ReferenceItem, str]]] = {}
+            variant_map: dict[str, list[tuple[ReferenceItem, str, str]]] = {}
 
-        for ref in ref_items:
-            for c in ref.codes:
-                rk = _code_key(c.normalized or c.display)
-                if not rk:
-                    continue
-                exact_map.setdefault(rk, []).append((ref, c.display))
+            for ref in ref_items:
+                for c in ref.codes:
+                    rk = _code_key(c.normalized or c.display)
+                    if not rk:
+                        continue
+                    exact_map.setdefault(rk, []).append((ref, c.display))
 
-                for v_key in self.get_variants(rk, c.base, c.suffix):
-                    variant_map.setdefault(v_key, []).append((ref, c.display, v_key))
+                    for v_key in self.get_variants(rk, c.base, c.suffix):
+                        variant_map.setdefault(v_key, []).append((ref, c.display, v_key))
 
-        indexed = _IndexedRefList(exact_map=exact_map, variant_map=variant_map)
-        self._ref_index_cache[rid] = indexed
-        return indexed
+            indexed = _IndexedRefList(exact_map=exact_map, variant_map=variant_map)
+            self._ref_index_cache[rid] = indexed
+            return indexed
 
 
 def _similarity(a: str, b: str) -> float:
@@ -1068,6 +1169,17 @@ def _match_order_item_with_ctx(
     unique_messages = list(dict.fromkeys(m.strip() for m in messages if m and m.strip()))
     comment = " ".join(unique_messages)
 
+    per_code_prices, per_code_stock, per_code_partners = _compute_per_code_values(
+        order_item,
+        price_items=price_items,
+        stock_items=stock_items,
+        partner_prices=partner_prices,
+        settings=settings,
+        ctx=ctx,
+    )
+    for p_key, pm in partner_matches.items():
+        pm.per_code_prices = per_code_partners.get(p_key, {})
+
     return MatchResult(
         order_item=order_item,
         status=status,
@@ -1086,6 +1198,8 @@ def _match_order_item_with_ctx(
         price_candidates=p_cands,
         stock_candidates=s_cands,
         flags=list(dict.fromkeys(flags)),
+        per_code_prices=per_code_prices,
+        per_code_stock=per_code_stock,
     )
 
 

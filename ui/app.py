@@ -13,16 +13,24 @@ import streamlit as st
 import time
 import os
 import threading
+from typing import Any
 
 from config import DEFAULT_SETTINGS, RowStatus
 from core.matcher import MAX_PARTNERS, MatchResult, match_order
-from exporters.excel_exporter import ExportSettings, export_matches_to_excel, _extract_order_canonical_code
+from exporters.excel_exporter import (
+    ExportSettings,
+    _extract_order_canonical_code,
+    export_matches_to_excel,
+    format_code_matrix_or_value,
+)
 from loaders.partner_price_loader import load_partner_price
 from loaders.base import ReferenceItem
 from loaders.order_loader import load_order
 from loaders.price_loader import load_price_list
 from loaders.stock_loader import load_stock
 
+#debug 
+target_keys = {"H027103", "A5443758"}
 
 def _shutdown_server(delay: float = 0.5) -> None:
     time.sleep(delay)
@@ -52,19 +60,21 @@ def _track_partner_upload_order(slot_keys: list[str]) -> list[str]:
     return list(upload_order)
 
 
-# def _extract_order_canonical_code(order_item) -> str:
-#     codes = getattr(order_item, "codes", None) or []
-#     if not codes:
-#         return "—"
-#     primary = next((c for c in codes if not getattr(c, "is_alternative", False)), codes[0])
-#     val = getattr(primary, "normalized", None) or getattr(primary, "display", None)
-#     return str(val) if val else "—"
+def _cell_for_preview(val: Any) -> Any:
+    if val is None:
+        return None
+    if isinstance(val, str) and "\n" in val:
+        return val
+    return val
 
 
 def _build_preview_df(results: list[MatchResult], active_partner_keys: list[str]) -> pd.DataFrame:
     rows: list[dict[str, object]] = []
     for r in results:
         oi = r.order_item
+        price_val = format_code_matrix_or_value(r.per_code_prices, r.price)
+        stock_val = format_code_matrix_or_value(r.per_code_stock, r.stock_qty)
+
         row: dict[str, object] = {
             "Строка заявки": oi.source_row,
             "Раздел": oi.section_name or "",
@@ -72,13 +82,17 @@ def _build_preview_df(results: list[MatchResult], active_partner_keys: list[str]
             "Каноничный код": _extract_order_canonical_code(oi) or "",
             "Наименование": oi.raw_text or "—",
             "Кол-во": oi.qty,
-            "Цена (Прайс)": r.price,
-            "Остаток (Склад)": r.stock_qty,
+            "Цена (Прайс)": _cell_for_preview(price_val),
+            "Остаток (Склад)": _cell_for_preview(stock_val),
         }
         for idx, p_key in enumerate(active_partner_keys, start=1):
             pm = r.partner_matches.get(p_key)
             label = pm.partner_name if pm and pm.partner_name else f"Партнёр {idx}"
-            row[f"{label}: Цена"] = pm.price if pm else None
+            p_val = format_code_matrix_or_value(
+                pm.per_code_prices if pm else None,
+                pm.price if pm else None,
+            )
+            row[f"{label}: Цена"] = _cell_for_preview(p_val)
 
         row["Статус"] = r.status.value
         row["Комментарий"] = r.comment
@@ -240,6 +254,18 @@ def main() -> None:
                 price_res = load_price_list(price_path)
                 stock_res = load_stock(stock_path, include_tooling=False)
 
+                # st.write("Прайс по коду:", [ # for debug purposes
+                #     (it.sheet_name, it.source_row, it.price, it.is_made_to_order, it.has_price_column, [c.normalized for c in it.codes])
+                #     for it in price_res.items
+                #     if any(c.normalized in target_keys for c in it.codes)
+                # ])
+
+                # st.write("Склад (стр. 507 или код):", [
+                #     (it.sheet_name, it.source_row, it.qty, it.direction_flags, it.exclusion_flags, [c.normalized for c in it.codes])
+                #     for it in stock_res.items
+                #     if it.source_row == 507 or any(c.normalized in target_keys for c in it.codes)
+                # ])
+
                 partner_prices: dict[str, list[ReferenceItem]] = {}
                 partner_counts: dict[str, int] = {}
                 partner_filenames: dict[str, str] = {}
@@ -269,6 +295,10 @@ def main() -> None:
                     partner_prices=partner_prices or None,
                     settings=DEFAULT_SETTINGS,
                 )
+                # for r in results: # for debug purposes
+                #     if any(c.normalized == "H027103" for c in r.order_item.codes):
+                #         st.write("per_code_prices:", r.per_code_prices, "price:", r.price)
+                #         st.write("per_code_stock:", r.per_code_stock, "stock_qty:", r.stock_qty)
 
                 clean_out_name = Path(out_filename.strip() or "сверка_заявки.xlsx").name
                 if not clean_out_name.lower().endswith(".xlsx"):
