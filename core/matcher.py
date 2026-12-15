@@ -70,6 +70,7 @@ class PartnerMatchResult:
     comment_hints: list[str] = field(default_factory=list)
     comment: str = ""
     per_code_prices: dict[str, float | int | None] = field(default_factory=dict)
+    per_code_rows: dict[str, int | None] = field(default_factory=dict)
 
 
 @dataclass
@@ -100,6 +101,8 @@ class MatchResult:
     flags: list[str] = field(default_factory=list)
     per_code_prices: dict[str, float | int | None] = field(default_factory=dict)
     per_code_stock: dict[str, float | int | None] = field(default_factory=dict)
+    per_code_price_rows: dict[str, int | None] = field(default_factory=dict)
+    per_code_stock_rows: dict[str, int | None] = field(default_factory=dict)
 
 
 def _clamp_pct(score: float) -> float:
@@ -293,32 +296,48 @@ def _compute_per_code_values(
     dict[str, float | int | None],
     dict[str, float | int | None],
     dict[str, dict[str, float | int | None]],
+    dict[str, int | None],
+    dict[str, int | None],
+    dict[str, dict[str, int | None]],
 ]:
-    """Считает цену в прайсе, остаток на складе и цены партнёров отдельно по каждому уникальному коду."""
+    """Считает цену, остаток, цены партнёров и номера строк отдельно по каждому уникальному коду."""
     unique_codes = _ordered_unique_order_codes(order_item, ctx)
     per_code_prices: dict[str, float | int | None] = {}
     per_code_stock: dict[str, float | int | None] = {}
     per_code_partners: dict[str, dict[str, float | int | None]] = {}
+    per_code_price_rows: dict[str, int | None] = {}
+    per_code_stock_rows: dict[str, int | None] = {}
+    per_code_partner_rows: dict[str, dict[str, int | None]] = {}
 
     if len(unique_codes) <= 1:
-        return per_code_prices, per_code_stock, per_code_partners
+        return (
+            per_code_prices,
+            per_code_stock,
+            per_code_partners,
+            per_code_price_rows,
+            per_code_stock_rows,
+            per_code_partner_rows,
+        )
 
     active_partners = list(partner_prices.items())[:MAX_PARTNERS] if partner_prices else []
     for p_key, _ in active_partners:
         per_code_partners[p_key] = {}
+        per_code_partner_rows[p_key] = {}
 
     for label, oc in unique_codes:
         solo_item = _single_code_order_view(order_item, oc)
 
-        _, solo_price, _, _, _, _, _ = _select_price_match(
+        _, solo_price, solo_p_row, _, _, _, _ = _select_price_match(
             solo_item, price_items, settings, ctx
         )
-        _, solo_stock, _, _, _, _, _ = _select_stock_match(
+        _, solo_stock, solo_s_row, _, _, _, _ = _select_stock_match(
             solo_item, stock_items, settings, ctx
         )
 
         per_code_prices[label] = solo_price
         per_code_stock[label] = solo_stock
+        per_code_price_rows[label] = solo_p_row
+        per_code_stock_rows[label] = solo_s_row
 
         for idx, (p_key, p_items) in enumerate(active_partners, start=1):
             pm_solo = _select_partner_match(
@@ -331,9 +350,16 @@ def _compute_per_code_values(
                 ctx=ctx,
             )
             per_code_partners[p_key][label] = pm_solo.price
-        # entries = ctx.get_order_code_entries(solo_item) # for debug purposes
-        # print("SOLO:", label, "entries:", [(ok, bool(ctx.get_ref_index(price_items).exact_map.get(ok))) for _, ok, _ in entries])
-    return per_code_prices, per_code_stock, per_code_partners
+            per_code_partner_rows[p_key][label] = pm_solo.row
+
+    return (
+        per_code_prices,
+        per_code_stock,
+        per_code_partners,
+        per_code_price_rows,
+        per_code_stock_rows,
+        per_code_partner_rows,
+    )
 
 @dataclass
 class _IndexedRefList:
@@ -1169,7 +1195,14 @@ def _match_order_item_with_ctx(
     unique_messages = list(dict.fromkeys(m.strip() for m in messages if m and m.strip()))
     comment = " ".join(unique_messages)
 
-    per_code_prices, per_code_stock, per_code_partners = _compute_per_code_values(
+    (
+        per_code_prices,
+        per_code_stock,
+        per_code_partners,
+        per_code_price_rows,
+        per_code_stock_rows,
+        per_code_partner_rows,
+    ) = _compute_per_code_values(
         order_item,
         price_items=price_items,
         stock_items=stock_items,
@@ -1179,6 +1212,7 @@ def _match_order_item_with_ctx(
     )
     for p_key, pm in partner_matches.items():
         pm.per_code_prices = per_code_partners.get(p_key, {})
+        pm.per_code_rows = per_code_partner_rows.get(p_key, {})
 
     return MatchResult(
         order_item=order_item,
@@ -1200,6 +1234,8 @@ def _match_order_item_with_ctx(
         flags=list(dict.fromkeys(flags)),
         per_code_prices=per_code_prices,
         per_code_stock=per_code_stock,
+        per_code_price_rows=per_code_price_rows,
+        per_code_stock_rows=per_code_stock_rows,
     )
 
 

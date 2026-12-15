@@ -334,11 +334,17 @@ def export_matches_to_excel(
         values.append(r.comment or "")
 
         if settings.include_row_refs:
-            values.append(r.price_row)
-            values.append(r.stock_row)
+            price_row_val = format_code_matrix_or_value(r.per_code_price_rows, r.price_row)
+            stock_row_val = format_code_matrix_or_value(r.per_code_stock_rows, r.stock_row)
+            values.append(_format_cell_for_excel(price_row_val))
+            values.append(_format_cell_for_excel(stock_row_val))
             for p_key in partner_keys:
                 pm = r.partner_matches.get(p_key)
-                values.append(pm.row if pm else None)
+                p_row_val = format_code_matrix_or_value(
+                    pm.per_code_rows if pm else None,
+                    pm.row if pm else None,
+                )
+                values.append(_format_cell_for_excel(p_row_val))
 
         max_lines = 1
         for col_idx, val in enumerate(values, start=1):
@@ -348,8 +354,9 @@ def export_matches_to_excel(
             is_comment_col = title_lower == "комментарий"
             is_canonical_col = title_lower == "каноничный код"
             is_matrix_col = (
-                title_lower in {"цена (прайс)", "остаток (склад)"}
+                title_lower in {"цена (прайс)", "остаток (склад)", "стр. прайса", "стр. склада"}
                 or title_lower.endswith(": цена")
+                or title_lower.endswith(": стр.")
             )
 
             if isinstance(val, str) and "\n" in val:

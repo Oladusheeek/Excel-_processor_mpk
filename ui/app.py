@@ -97,14 +97,21 @@ def _build_preview_df(results: list[MatchResult], active_partner_keys: list[str]
         row["Статус"] = r.status.value
         row["Комментарий"] = r.comment
 
-        row["Стр. прайса"] = r.price_row
-        row["Стр. склада"] = r.stock_row
+        price_row_val = format_code_matrix_or_value(r.per_code_price_rows, r.price_row)
+        stock_row_val = format_code_matrix_or_value(r.per_code_stock_rows, r.stock_row)
+        row["Стр. прайса"] = _cell_for_preview(price_row_val)
+        row["Стр. склада"] = _cell_for_preview(stock_row_val)
         for idx, p_key in enumerate(active_partner_keys, start=1):
             pm = r.partner_matches.get(p_key)
             label = pm.partner_name if pm and pm.partner_name else f"Партнёр {idx}"
-            row[f"{label}: Стр."] = pm.row if pm else None
+            p_row_val = format_code_matrix_or_value(
+                pm.per_code_rows if pm else None,
+                pm.row if pm else None,
+            )
+            row[f"{label}: Стр."] = _cell_for_preview(p_row_val)
 
         rows.append(row)
+
     return pd.DataFrame(rows)
 
 
@@ -148,7 +155,7 @@ def _render_run_output(run_state: dict[str, object]) -> None:
     )
 
     st.subheader("Предпросмотр результатов")
-    st.dataframe(preview_df, use_container_width=True, hide_index=True)
+    st.dataframe(preview_df, width='stretch', hide_index=True)
 
 
 def main() -> None:
@@ -211,7 +218,7 @@ def main() -> None:
 
     with st.sidebar:
         st.divider()
-        if st.button("Завершить работу", use_container_width=True):
+        if st.button("Завершить работу", width='stretch'):
             st.info("Приложение останавливается. Вкладку браузера можно закрыть.")
             threading.Thread(target=_shutdown_server, args=(0.5,), daemon=True).start()
 
@@ -260,7 +267,7 @@ def main() -> None:
                 #     if any(c.normalized in target_keys for c in it.codes)
                 # ])
 
-                # st.write("Склад (стр. 507 или код):", [
+                # st.write("Склад (стр. 507 или код):", [ # for debug purposes
                 #     (it.sheet_name, it.source_row, it.qty, it.direction_flags, it.exclusion_flags, [c.normalized for c in it.codes])
                 #     for it in stock_res.items
                 #     if it.source_row == 507 or any(c.normalized in target_keys for c in it.codes)
