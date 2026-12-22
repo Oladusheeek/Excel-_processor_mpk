@@ -127,7 +127,7 @@ _STOP_CODE_RAW_LIST: tuple[str, ...] = (
     "L-40mm",
     "L=38мм",
     "L-50mm",
-    "АКРОС-585", "АКРОС 585", "ACROS 590", "ACROS-590"
+    "АКРОС-585", "АКРОС 585", "ACROS 590", "ACROS-590",
     "Дон-1500А",
     "Дон-1500Б",
     "Дон-1500",
@@ -144,7 +144,7 @@ _STOP_CODE_RAW_LIST: tuple[str, ...] = (
     "РСМ-154", "РСМ 154",
     "Палессе-812", "Палессе 812",
     "Палессе-1218", "Палессе 1218",
-    "B-2", "П-32", "Т-23"
+    "B-2", "П-32", "Т-23",
 )
 
 _STOP_CODE_KEYS: frozenset[str] = frozenset(
@@ -264,7 +264,13 @@ def _add_candidate(
         return
 
     has_separators = bool(re.search(r"[.\-/]", raw_match))
-    if re.fullmatch(r"\d+", norm) and not allow_pure_digits and not has_separators:
+    has_letters_in_raw = bool(re.search(r"[A-Za-zА-ЯЁа-яё]", raw_match))
+    if (
+        re.fullmatch(r"\d+", norm)
+        and not allow_pure_digits
+        and not has_separators
+        and not has_letters_in_raw
+    ):
         return
     if not re.search(r"\d", norm):
         return

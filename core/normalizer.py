@@ -38,6 +38,56 @@ _JUNK_CHARS_RE = re.compile(r"[\u00a0\ufeff█■□]+")
 _MULTI_SPACE_RE = re.compile(r"\s+")
 _KEY_SEPARATORS_RE = re.compile(r"[\s\-._/]+")
 
+_STRIPPED_CODE_PREFIXES: tuple[str, ...] = (
+    "PCM",  # РСМ (после _HOMOGLYPHS и удаления разделителей)
+    "ГCM",  # ГСМ
+    "KЗK",  # КЗК
+)
+_HAS_DIGIT_RE = re.compile(r"\d")
+
+_STRIPPED_CODE_SUFFIXES: tuple[str, ...] = (
+    "TP",  # ТР (после _HOMOGLYPHS и удаления разделителей)
+    "A",   # А
+    "Б",   # Б
+    "B",   # В
+    "M",   # М
+)
+_MIN_SUFFIX_STEM_LEN = 2
+def _strip_known_code_suffixes(
+    key: str,
+    *,
+    min_stem_len: int = _MIN_SUFFIX_STEM_LEN,
+) -> str:
+    """
+    Срезает хвостовые каноничные суффиксы ТР / А / Б / В / М, если после них
+    остаётся основа достаточной длины с хотя бы одной цифрой.
+    """
+    if not key:
+        return ""
+
+    current = key
+    for suffix in _STRIPPED_CODE_SUFFIXES:
+        if current.endswith(suffix) and len(current) > len(suffix):
+            stem = current[: -len(suffix)]
+            if len(stem) >= min_stem_len and _HAS_DIGIT_RE.search(stem):
+                return stem
+    return current
+
+def _strip_known_code_prefixes(key: str) -> str:
+    """
+    Срезает ведущие каноничные префиксы РСМ / ГСМ / КЗК, если после них
+    остаётся непустой код с хотя бы одной цифрой.
+    """
+    if not key:
+        return ""
+
+    current = key
+    for prefix in _STRIPPED_CODE_PREFIXES:
+        if current.startswith(prefix):
+            remainder = current[len(prefix) :]
+            if remainder and _HAS_DIGIT_RE.search(remainder):
+                return remainder
+    return current
 
 def clean_optional_str(value: Any) -> str | None:
     """Приводит значение ячейки к очищенной строке или возвращает None для пустых/заглушечных значений."""
@@ -63,23 +113,43 @@ def normalize_text(value: Any, *, lower: bool = True) -> str:
     return cleaned.lower() if lower else cleaned
 
 
-def canonical_code_key(code: Any) -> str:
+def canonical_code_key(
+    code: Any,
+    *,
+    strip_prefixes: bool = True,
+    strip_suffixes: bool = True,
+) -> str:
     """
     Формирует каноничный ключ каталожного кода для сопоставления:
     - приводит к верхнему регистру;
     - унифицирует визуально одинаковые символы (гомоглифы);
-    - убирает разделители (пробелы, дефисы, точки, подчёркивания, слэши).
+    - убирает разделители (пробелы, дефисы, точки, подчёркивания, слэши);
+    - при включённых флагах убирает префиксы (РСМ, ГСМ, КЗК) и суффиксы (А, Б, В, ТР, М).
     """
     cleaned = clean_optional_str(code)
     if not cleaned:
         return ""
     upper_mapped = cleaned.upper().translate(_HOMOGLYPHS)
-    return _KEY_SEPARATORS_RE.sub("", upper_mapped)
+    key = _KEY_SEPARATORS_RE.sub("", upper_mapped)
+    if strip_prefixes:
+        key = _strip_known_code_prefixes(key)
+    if strip_suffixes:
+        key = _strip_known_code_suffixes(key)
+    return key
 
 
-def normalize_code_token(code: Any) -> str:
+def normalize_code_token(
+    code: Any,
+    *,
+    strip_prefixes: bool = True,
+    strip_suffixes: bool = True,
+) -> str:
     """Совместимый алиас для получения нормализованного ключа кода."""
-    return canonical_code_key(code)
+    return canonical_code_key(
+        code,
+        strip_prefixes=strip_prefixes,
+        strip_suffixes=strip_suffixes,
+    )
 
 
 def clean_number(value: Any) -> float | int | None:
