@@ -53,6 +53,7 @@ _STRIPPED_CODE_SUFFIXES: tuple[str, ...] = (
     "M",   # М
 )
 _MIN_SUFFIX_STEM_LEN = 2
+# Срезает суффиксы ТР/А/Б/В/М при достаточной основе с цифрой
 def _strip_known_code_suffixes(
     key: str,
     *,
@@ -73,6 +74,7 @@ def _strip_known_code_suffixes(
                 return stem
     return current
 
+# Срезает префиксы РСМ/ГСМ/КЗК при непустом остатке с цифрой
 def _strip_known_code_prefixes(key: str) -> str:
     """
     Срезает ведущие каноничные префиксы РСМ / ГСМ / КЗК, если после них
@@ -89,6 +91,7 @@ def _strip_known_code_prefixes(key: str) -> str:
                 return remainder
     return current
 
+# Очищает строку/возвращает None для пустых значений
 def clean_optional_str(value: Any) -> str | None:
     """Приводит значение ячейки к очищенной строке или возвращает None для пустых/заглушечных значений."""
     if value is None:
@@ -103,6 +106,7 @@ def clean_optional_str(value: Any) -> str | None:
     return text
 
 
+# Нормализует текст для сравнения наименований
 def normalize_text(value: Any, *, lower: bool = True) -> str:
     """Нормализует текст для поиска и сравнения наименований."""
     cleaned = clean_optional_str(value)
@@ -113,6 +117,7 @@ def normalize_text(value: Any, *, lower: bool = True) -> str:
     return cleaned.lower() if lower else cleaned
 
 
+# Формирует каноничный ключ каталожного кода
 def canonical_code_key(
     code: Any,
     *,
@@ -138,6 +143,7 @@ def canonical_code_key(
     return key
 
 
+# Алиас canonical_code_key
 def normalize_code_token(
     code: Any,
     *,
@@ -152,6 +158,7 @@ def normalize_code_token(
     )
 
 
+# Парсит число из строки/значения
 def clean_number(value: Any) -> float | int | None:
     """
     Преобразует число или строку с числом (включая пробелы, запятые и 'шт.')
