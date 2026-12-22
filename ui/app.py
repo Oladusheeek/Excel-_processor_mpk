@@ -235,10 +235,6 @@ def main() -> None:
     missing_required: list[str] = []
     if order_file is None:
         missing_required.append("Заявка заказчика")
-    if price_file is None:
-        missing_required.append("Прайс предприятия")
-    if stock_file is None:
-        missing_required.append("Склад предприятия")
 
     if missing_required:
         st.info("Для запуска загрузите обязательные таблицы: " + ", ".join(missing_required) + ".")
@@ -249,17 +245,24 @@ def main() -> None:
         disabled=bool(missing_required),
     )
 
-    if run_clicked and order_file and price_file and stock_file:
+    if run_clicked and order_file:
         with st.spinner("Выполняется загрузка таблиц, сопоставление и формирование отчёта..."):
             with tempfile.TemporaryDirectory() as tmp_str:
                 tmp_dir = Path(tmp_str)
                 order_path = _save_uploaded_to_temp(order_file, tmp_dir, "order.xlsx")
-                price_path = _save_uploaded_to_temp(price_file, tmp_dir, "price.xlsx")
-                stock_path = _save_uploaded_to_temp(stock_file, tmp_dir, "stock.xlsx")
-
                 order_res = load_order(order_path)
-                price_res = load_price_list(price_path)
-                stock_res = load_stock(stock_path, include_tooling=False)
+
+                if price_file is not None:
+                    price_path = _save_uploaded_to_temp(price_file, tmp_dir, "price.xlsx")
+                    price_res = load_price_list(price_path)
+                else:
+                    price_res = type("R", (), {"items": []})()
+
+                if stock_file is not None:
+                    stock_path = _save_uploaded_to_temp(stock_file, tmp_dir, "stock.xlsx")
+                    stock_res = load_stock(stock_path, include_tooling=False)
+                else:
+                    stock_res = type("R", (), {"items": []})()
 
                 # st.write("Прайс по коду:", [ # for debug purposes
                 #     (it.sheet_name, it.source_row, it.price, it.is_made_to_order, it.has_price_column, [c.normalized for c in it.codes])
