@@ -52,23 +52,12 @@ _PLAIN_PART_NUM_RE = re.compile(
     r"(?<![A-Za-zА-Яа-я0-9_.\-])\d{7,8}(?![A-Za-zА-Яа-я0-9_.\-])"
 )
 
-# Модели комбайнов/техники, которые не являются каталожными кодами запчастей
-_MACHINE_MODEL_STRIP_RE = re.compile(
-    r"(?<![A-Za-zА-ЯЁа-яё0-9_])"
-    r"(?:"
-    r"ДОН[\s\-]*\d+[А-ЯЁA-Z]*(?:/[А-ЯЁA-Z0-9]+)?"
-    r"|ВЕКТОР[\s\-]*\d+[А-ЯЁA-Z]*(?:/[А-ЯЁA-Z0-9]+)?"
-    r"|ЕСИЛЬ[\s\-]*\d+[А-ЯЁA-Z]*(?:/[А-ЯЁA-Z0-9]+)?"
-    r")"
-    r"(?![A-Za-zА-ЯЁа-яё0-9_])",
-    re.IGNORECASE,
-)
-
 # Числительные с падежными окончаниями вроде «2-х», «3-х», «4-го» (не считать кодом)
 _ORDINAL_NUM_RE = re.compile(r"^\d{1,3}-(?:х|го|я|е|и|ых|тых|ми)$", re.IGNORECASE)
 
 # Суффикс модификации в конце кода: "-01", "-02", "А", "Б", "В", "Г" и т.п.
-_SUFFIX_RE = re.compile(r"^(?P<base>.+?)(?P<suffix>(?:-\d{1,3}|[A-Z]{1,2}))$")
+# Покрывает и латиницу, и кириллицу (ТР, Б и др. в каноничном виде).
+_SUFFIX_RE = re.compile(r"^(?P<base>.+?)(?P<suffix>(?:-\d{1,3}|[А-ЯЁA-Z]{1,2}))$")
 
 _EXCLUSION_PATTERNS: dict[str, re.Pattern[str]] = {
     "литье": re.compile(r"\bлить[её]\b", re.IGNORECASE),
@@ -241,6 +230,16 @@ def _prepare_text_for_code_scan(text: str) -> str:
     return out
 
 
+def _split_code_parts(raw_match: str) -> tuple[str, str, str | None]:
+    """Возвращает (канонический ключ, base, suffix) без потери суффикса."""
+    norm = normalize_code_token(raw_match)
+    # Сначала отделяем base/suffix до срезания суффиксов, иначе suffix всегда будет None.
+    base, suffix = split_base_and_suffix(
+        normalize_code_token(raw_match, strip_suffixes=False)
+    )
+    return norm, base, suffix
+
+
 def _add_candidate(
     found: list[ParsedCode],
     seen_norm: set[str],
@@ -277,7 +276,7 @@ def _add_candidate(
 
     seen_norm.add(norm)
     occupied_spans.append((start, end))
-    base, suffix = split_base_and_suffix(norm)
+    _, base, suffix = _split_code_parts(raw_match)
     found.append(
         ParsedCode(
             raw=raw_match.strip(),
@@ -389,6 +388,13 @@ def extract_codes_from_string(
     return found
 
 
+def _collect_flags(text: str | None, patterns: dict[str, re.Pattern[str]]) -> list[str]:
+    """Возвращает имена флагов, совпавших с текстом."""
+    if not text:
+        return []
+    return [name for name, pat in patterns.items() if pat.search(text)]
+
+
 def parse_row(
     *,
     row_index: int,
@@ -436,15 +442,9 @@ def parse_row(
                 seen_norm.add(item.normalized)
                 codes.append(item)
 
-    exclusion_flags = [
-        name for name, pat in _EXCLUSION_PATTERNS.items() if clean_text and pat.search(clean_text)
-    ]
-    direction_flags = [
-        name for name, pat in _DIRECTION_PATTERNS.items() if clean_text and pat.search(clean_text)
-    ]
-    note_flags = [
-        name for name, pat in _NOTE_PATTERNS.items() if clean_text and pat.search(clean_text)
-    ]
+    exclusion_flags = _collect_flags(clean_text, _EXCLUSION_PATTERNS)
+    direction_flags = _collect_flags(clean_text, _DIRECTION_PATTERNS)
+    note_flags = _collect_flags(clean_text, _NOTE_PATTERNS)
 
     return ParsedRow(
         source_row=src_row_int,
