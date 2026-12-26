@@ -13,6 +13,7 @@ import streamlit as st
 import time
 import os
 import threading
+from types import SimpleNamespace
 from typing import Any
 
 from config import DEFAULT_SETTINGS, RowStatus
@@ -67,6 +68,11 @@ def _cell_for_preview(val: Any) -> Any:
     if isinstance(val, str) and "\n" in val:
         return val
     return val
+
+
+def _empty_load_result() -> Any:
+    """Пустой результат загрузки (когда файл прайса/склада не предоставлен)."""
+    return SimpleNamespace(items=[])
 
 
 def _build_preview_df(results: list[MatchResult], active_partner_keys: list[str], include_match_kind: bool = False) -> pd.DataFrame:
@@ -166,7 +172,7 @@ def _render_run_output(run_state: dict[str, object]) -> None:
     )
 
     st.subheader("Предпросмотр результатов")
-    st.dataframe(preview_df, width='stretch', hide_index=True)
+    st.dataframe(preview_df, use_container_width=True, hide_index=True)
 
 
 def main() -> None:
@@ -259,23 +265,26 @@ def main() -> None:
     )
 
     if run_clicked and order_file:
-        with st.spinner("Выполняется загрузка таблиц, сопоставление и формирование отчёта..."):
+        with st.status("Выполняется сверка...", expanded=True) as status:
             with tempfile.TemporaryDirectory() as tmp_str:
                 tmp_dir = Path(tmp_str)
+                status.write("Загрузка заявки...")
                 order_path = _save_uploaded_to_temp(order_file, tmp_dir, "order.xlsx")
                 order_res = load_order(order_path)
 
                 if price_file is not None:
+                    status.write("Загрузка прайса предприятия...")
                     price_path = _save_uploaded_to_temp(price_file, tmp_dir, "price.xlsx")
                     price_res = load_price_list(price_path)
                 else:
-                    price_res = type("R", (), {"items": []})()
+                    price_res = _empty_load_result()
 
                 if stock_file is not None:
+                    status.write("Загрузка склада...")
                     stock_path = _save_uploaded_to_temp(stock_file, tmp_dir, "stock.xlsx")
                     stock_res = load_stock(stock_path, include_tooling=False)
                 else:
-                    stock_res = type("R", (), {"items": []})()
+                    stock_res = _empty_load_result()
 
                 # st.write("Прайс по коду:", [ # for debug purposes
                 #     (it.sheet_name, it.source_row, it.price, it.is_made_to_order, it.has_price_column, [c.normalized for c in it.codes])
@@ -293,6 +302,7 @@ def main() -> None:
                 partner_counts: dict[str, int] = {}
                 partner_filenames: dict[str, str] = {}
 
+                status.write("Загрузка прайсов партнёров...")
                 ordered_keys = upload_order or [
                     k for k, f in partner_files_by_key.items() if f is not None
                 ]
@@ -311,6 +321,7 @@ def main() -> None:
                     partner_counts[p_key] = len(p_res.items)
                     partner_filenames[p_key] = up_f.name
 
+                status.write("Сопоставление позиций...")
                 results = match_order(
                     order_res.items,
                     price_items=price_res.items,
@@ -328,6 +339,7 @@ def main() -> None:
                     clean_out_name += ".xlsx"
                 out_file_path = tmp_dir / clean_out_name
 
+                status.write("Формирование отчёта...")
                 export_matches_to_excel(
                     results,
                     out_file_path,
@@ -339,6 +351,7 @@ def main() -> None:
                 )
                 excel_bytes = out_file_path.read_bytes()
 
+        status.write("Подготовка предпросмотра...")
         active_keys = list(partner_prices.keys())
         partner_found = {
             p_key: sum(
@@ -357,6 +370,7 @@ def main() -> None:
             "partner_filenames": partner_filenames,
             "preview_df": preview_df,
         }
+        status.update(label="Готово", state="complete")
 
     if "last_run" in st.session_state:
         _render_run_output(st.session_state["last_run"])
