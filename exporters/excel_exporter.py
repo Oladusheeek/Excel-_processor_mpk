@@ -24,6 +24,8 @@ class ExportSettings:
     include_canonical_code_col: bool = True
     # Если False — выводятся колонки только для тех партнёров, которые реально участвовали в сверке
     always_show_all_three_partners: bool = False
+    # Если True — добавляются колонки способа совпадения (Точное / Вариант по суффиксу / Нечёткое)
+    include_match_kind_col: bool = False
     max_col_width: int = 55
     min_col_width: int = 10
 
@@ -144,6 +146,17 @@ def _format_cell_for_excel(val: Any) -> Any:
     if isinstance(val, (int, float, bool)):
         return val
     return str(val)
+
+
+def _match_kind_label(kind: str | None) -> str:
+    """Человекочитаемая метка способа совпадения для ячейки отчёта."""
+    if not kind:
+        return "—"
+    return {
+        "exact": "Точное",
+        "variant": "Вариант по суффиксу",
+        "fuzzy": "Нечёткое",
+    }.get(kind, kind)
 
 
 def _auto_fit_columns(ws, settings: ExportSettings) -> None:
@@ -279,11 +292,17 @@ def export_matches_to_excel(
     columns_spec.append(("Статус", "check"))
     columns_spec.append(("Комментарий", "check"))
 
-    if settings.include_row_refs:
+    if settings.include_row_refs or settings.include_match_kind_col:
         columns_spec.append(("Стр. прайса", "refs"))
+        if settings.include_match_kind_col:
+            columns_spec.append(("Способ совпадения прайса", "check"))
         columns_spec.append(("Стр. склада", "refs"))
+        if settings.include_match_kind_col:
+            columns_spec.append(("Способ совпадения склада", "check"))
         for p_key in partner_keys:
             columns_spec.append((f"{partner_labels[p_key]}: Стр.", "refs"))
+            if settings.include_match_kind_col:
+                columns_spec.append((f"{partner_labels[p_key]}: Способ совпадения", "check"))
 
     # Записываем шапку
     for col_idx, (title, group) in enumerate(columns_spec, start=1):
@@ -333,18 +352,27 @@ def export_matches_to_excel(
         values.append(r.status.value)
         values.append(r.comment or "")
 
-        if settings.include_row_refs:
-            price_row_val = format_code_matrix_or_value(r.per_code_price_rows, r.price_row)
-            stock_row_val = format_code_matrix_or_value(r.per_code_stock_rows, r.stock_row)
-            values.append(_format_cell_for_excel(price_row_val))
-            values.append(_format_cell_for_excel(stock_row_val))
+        if settings.include_row_refs or settings.include_match_kind_col:
+            values.append(_format_cell_for_excel(
+                format_code_matrix_or_value(r.per_code_price_rows, r.price_row)
+            ))
+            if settings.include_match_kind_col:
+                values.append(_match_kind_label(r.price_match_kind))
+            values.append(_format_cell_for_excel(
+                format_code_matrix_or_value(r.per_code_stock_rows, r.stock_row)
+            ))
+            if settings.include_match_kind_col:
+                values.append(_match_kind_label(r.stock_match_kind))
             for p_key in partner_keys:
                 pm = r.partner_matches.get(p_key)
-                p_row_val = format_code_matrix_or_value(
-                    pm.per_code_rows if pm else None,
-                    pm.row if pm else None,
-                )
-                values.append(_format_cell_for_excel(p_row_val))
+                values.append(_format_cell_for_excel(
+                    format_code_matrix_or_value(
+                        pm.per_code_rows if pm else None,
+                        pm.row if pm else None,
+                    )
+                ))
+                if settings.include_match_kind_col:
+                    values.append(_match_kind_label(pm.match_kind if pm else None))
 
         max_lines = 1
         for col_idx, val in enumerate(values, start=1):
