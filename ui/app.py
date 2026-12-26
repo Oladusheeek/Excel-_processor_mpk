@@ -20,6 +20,7 @@ from core.matcher import MAX_PARTNERS, MatchResult, match_order
 from exporters.excel_exporter import (
     ExportSettings,
     _extract_order_canonical_code,
+    _match_kind_label,
     export_matches_to_excel,
     format_code_matrix_or_value,
 )
@@ -68,7 +69,7 @@ def _cell_for_preview(val: Any) -> Any:
     return val
 
 
-def _build_preview_df(results: list[MatchResult], active_partner_keys: list[str]) -> pd.DataFrame:
+def _build_preview_df(results: list[MatchResult], active_partner_keys: list[str], include_match_kind: bool = False) -> pd.DataFrame:
     rows: list[dict[str, object]] = []
     for r in results:
         oi = r.order_item
@@ -109,6 +110,16 @@ def _build_preview_df(results: list[MatchResult], active_partner_keys: list[str]
                 pm.row if pm else None,
             )
             row[f"{label}: Стр."] = _cell_for_preview(p_row_val)
+
+        if include_match_kind:
+            row["Способ совпадения прайса"] = _cell_for_preview(_match_kind_label(r.price_match_kind))
+            row["Способ совпадения склада"] = _cell_for_preview(_match_kind_label(r.stock_match_kind))
+            for idx, p_key in enumerate(active_partner_keys, start=1):
+                pm = r.partner_matches.get(p_key)
+                label = pm.partner_name if pm and pm.partner_name else f"Партнёр {idx}"
+                row[f"{label}: Способ совпадения"] = _cell_for_preview(
+                    _match_kind_label(pm.match_kind if pm else None)
+                )
 
         rows.append(row)
 
@@ -227,6 +238,7 @@ def main() -> None:
     opt_col1, opt_col2, opt_col3 = st.columns([1, 1, 2])
     with opt_col1:
         include_summary = st.checkbox("Добавить лист «Сводка»", value=True)
+        include_match_kind = st.checkbox("Способ совпадения", value=True)
     with opt_col2:
         include_row_refs = st.checkbox("Номера строк в конце таблицы", value=True)
     with opt_col3:
@@ -321,6 +333,7 @@ def main() -> None:
                     settings=ExportSettings(
                         include_summary_sheet=include_summary,
                         include_row_refs=include_row_refs,
+                        include_match_kind_col=include_match_kind,
                     ),
                 )
                 excel_bytes = out_file_path.read_bytes()
@@ -332,7 +345,7 @@ def main() -> None:
             )
             for p_key in active_keys
         }
-        preview_df = _build_preview_df(results, active_keys)
+        preview_df = _build_preview_df(results, active_keys, include_match_kind=include_match_kind)
 
         st.session_state["last_run"] = {
             "results": results,
